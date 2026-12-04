@@ -449,8 +449,9 @@ def apply(root: Path, job_id: str) -> dict:
 
     _occupied_removed(snapshot, packet, rows)
 
+    from . import placement
     moc_taxonomies = {}
-    changes, written = _taxonomy_changes(root, snapshot, packet, rows, moc_taxonomies)
+    _, written = _taxonomy_changes(root, snapshot, packet, rows, moc_taxonomies)
     preserved = {}
     reserialized = []
     for moc in written:
@@ -459,20 +460,28 @@ def apply(root: Path, job_id: str) -> dict:
             reserialized.append(moc)
             preserved[moc] = sorted(k for k in current if k not in OWNED_KEYS)
 
-    # Rebuild the MOC from a snapshot whose taxonomies carry the curated dicts.
-    projected_snapshot = replace(
-        snapshot, taxonomies={**snapshot.taxonomies, **moc_taxonomies})
-    projection = build_mocs(projected_snapshot, affected_domains=set(packet["domains"]))
-    changes.extend(_projection_changes(root, projection))
-
-    if not changes:
-        return jobs.update(root, job_id, status="applied", pending=[],
-                           updated_taxonomies=written, projection_metrics=projection.metrics)
-
-    return jobs.finish_transaction(root, job_id,
-        {"status": "applied", "pending": [], "updated_taxonomies": written,
-         "reserialized_files": reserialized, "preserved_unknown_keys": preserved,
-         "projection_metrics": projection.metrics}, changes, checks=snapshot_checks(snapshot, changes))
+    pplan = placement.plan(
+        snapshot,
+        taxonomy_overrides=moc_taxonomies,
+        reason=f'curation job {job_id}',
+        evidence=(job_id,),
+        rebuild_entries=False,
+        review_page_mode='none',
+        rebuild_all_mocs=False,
+        affected_domains=tuple(sorted(packet["domains"])),
+    )
+    res = placement.apply(
+        root,
+        pplan,
+        job_id=job_id,
+        snapshot=snapshot,
+        record_log=False,
+        finish_job_update={
+            "status": "applied", "pending": [], "updated_taxonomies": written,
+            "reserialized_files": reserialized, "preserved_unknown_keys": preserved,
+        },
+    )
+    return res.job_state
 
 
 def rows_by_id(reject: dict, rows: list[dict]) -> dict:

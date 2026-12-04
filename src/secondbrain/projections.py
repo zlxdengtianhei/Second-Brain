@@ -246,7 +246,10 @@ def _cross_lines(snapshot, domain, pillar, cards, T) -> list[str]:
 
 
 def _pillar_recaps(root) -> dict:
-    """``{(domain, pillar): recap}`` of the newest applied whole-pillar explanation of each pillar."""
+    """``{(domain, pillar): recap}`` of the newest applied whole-pillar explanation of each pillar
+    that has not been invalidated by a later :mod:`secondbrain.placement` relocation."""
+    from .placement import load_recap_invalidations
+    invalidated = load_recap_invalidations(root)
     out, when = {}, {}
     try:
         listed = jobs.list_jobs(root)
@@ -267,13 +270,26 @@ def _pillar_recaps(root) -> dict:
         except (OSError, ValueError, KeyError, StopIteration):
             continue
         key = (anchor.get('domain'), anchor.get('pillar'))
-        if text and state.get('updated_at', '') >= when.get(key, ''):
+        updated_at = state.get('updated_at', '')
+        inv_at = invalidated.get(key)
+        if inv_at and updated_at:
+            try:
+                u_dt = datetime.fromisoformat(updated_at.replace('Z', '+00:00'))
+                i_dt = datetime.fromisoformat(inv_at.replace('Z', '+00:00'))
+                if u_dt <= i_dt:
+                    continue
+            except ValueError:
+                if updated_at <= inv_at:
+                    continue
+        elif inv_at:
+            continue
+        if text and updated_at >= when.get(key, ''):
             from .explain import MARKER
             titles = {n['id']: n.get('title') for n in packet['nodes']}
             names = {r['id']: r.get('title') for r in jobs.artifact(root, state, 'candidate')['nodes'] if r.get('title')}
             quote = labels.explain()['quote']
             out[key] = MARKER.sub(lambda m: quote % (names.get(m.group(1)) or titles.get(m.group(1)) or m.group(1)), text)
-            when[key] = state.get('updated_at', '')
+            when[key] = updated_at
     return out
 
 

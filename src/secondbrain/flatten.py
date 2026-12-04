@@ -80,9 +80,9 @@ def _job_id(moc: str, fingerprint: str) -> str:
 
 
 def plan(root: Path, domain: str) -> dict:
-    """The changes that move ``domain``'s map to three levels, and what they do."""
+    """The changes that move ``domain``'s map to three levels, and what they do (staged via :mod:`secondbrain.placement`)."""
+    from . import placement, pointers as pointer_store
     root = Path(root)
-    lay = layouts.of(root)
     snapshot = read_snapshot(root)
     writable_snapshot(snapshot)
     domains = snapshot.catalog.get('domains') or {}
@@ -102,13 +102,8 @@ def plan(root: Path, domain: str) -> dict:
             p['topics'] = [p['name']]
     pillars = {p['name']: p for p in flat['pillars'] if isinstance(p, dict) and isinstance(p.get('name'), str)}
 
-    changes, topics_before, unclassified = [], {}, []
-    rel = lay.taxonomy_path(moc)
-    before = read_bytes(root, rel)
-    after = _serialise_taxonomy(flat)
-    if before != after:
-        changes.append(Change(rel, None if before is None else digest(before), after))
-    updated = dict(snapshot.cards)
+    topics_before, unclassified = {}, []
+    move_objs: list[placement.Move] = []
     for card in sorted((c for c in snapshot.cards.values() if c.domain in sharing), key=lambda c: c.path):
         stored, _ = parse_note(card.raw)
         if stored.get('pillar') not in pillars:
@@ -116,51 +111,51 @@ def plan(root: Path, domain: str) -> dict:
             continue
         if 'topic' not in stored:
             continue
-        raw = patch_frontmatter(card.raw, {'topic': DELETE})
-        fm, body = parse_note(raw)
-        if body != card.body or {k: v for k, v in stored.items() if k != 'topic'} != fm:
-            raise ValueError(f'removing the topic would change more of the card than its topic line: {card.id}')
         topics_before[card.id] = stored.get('topic')
-        changes.append(Change(card.path, card.sha256, raw))
-        updated[card.id] = replace(card, raw=raw, fm=with_topic(fm, pillars), sha256=digest(raw))
-    registry_raw = read_bytes(root, lay.registry)
-    if registry_raw is not None and topics_before:
-        data = json.loads(registry_raw)
-        notes = data.get('notes') if isinstance(data, dict) else None
-        if isinstance(notes, list):
-            for i, note in enumerate(notes):
-                if isinstance(note, dict) and note.get('id') in topics_before and 'topic' in note:
-                    notes[i] = {k: v for k, v in note.items() if k != 'topic'}
-            registry_after = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-            if registry_after != registry_raw:
-                changes.append(Change(lay.registry, digest(registry_raw), registry_after))
-    projected = replace(snapshot, cards=updated, taxonomies={**snapshot.taxonomies, moc: flat})
-    projection = build_mocs(projected, affected_domains=set(sharing))
-    pages = projection_changes(root, projection)
-    changes.extend(pages)
-    stale = stale_pages(root, moc, projection)
-    changes.extend(stale)
-    removed = [c.relative_path for c in stale]
-    return {'snapshot': snapshot, 'changes': changes, 'moc': moc, 'domains': sharing,
-            'job_id': _job_id(moc, snapshot.fingerprint),
+        move_objs.append(placement.Move(card.id, card.domain, stored['pillar'], stored['pillar']))
+
+    # Also clear stored topic on any cross-domain pointer in this flattened map
+    ptr_moves: list[placement.PointerMove] = []
+    for row in pointer_store.load(root):
+        if row.get('domain') in sharing and row.get('pillar') in pillars and 'topic' in row:
+            ptr_moves.append(placement.PointerMove(row['domain'], row['pillar'], row['pillar'], row['into']))
+
+    pplan = placement.plan(
+        snapshot,
+        moves=move_objs,
+        pointer_moves=ptr_moves,
+        taxonomy_overrides={moc: flat},
+        reason=f'flatten {domain}',
+        rebuild_entries=False,
+        review_page_mode='none',
+        rebuild_all_mocs=False,
+        affected_domains=tuple(sharing),
+        only_placement_lines=True,
+    )
+    job = _job_id(moc, snapshot.fingerprint)
+    staged = placement._stage(root, pplan, snapshot=snapshot, job_id=job, record_log=bool(move_objs or ptr_moves))
+    return {'snapshot': snapshot, 'changes': staged.changes, 'moc': moc, 'domains': sharing,
+            'job_id': job, 'placement_plan': pplan,
             'report': {'moc': moc, 'domains': sharing, 'pillars': len(pillars),
                        'pillars_flattened': len(topics_by_pillar), 'topics_removed': topics_by_pillar,
                        'cards_changed': len(topics_before), 'cards_unclassified_kept': unclassified,
-                       'pages_written': len(pages), 'pages_removed': removed,
-                       'topics_before': topics_before, 'projection_issues': projection.issues}}
+                       'pages_written': staged.pages_written, 'pages_removed': staged.pages_removed,
+                       'topics_before': topics_before, 'projection_issues': staged.projection.issues}}
 
 
 def run(root: Path, *, domain: str, apply: bool = False, job_id: str | None = None) -> dict:
-    """Plan, or with ``apply`` write, the move of ``domain``'s map to three levels."""
+    """Plan, or with ``apply`` write, the move of ``domain``'s map to three levels via :mod:`secondbrain.placement`."""
+    from . import placement
     p = plan(root, domain)
     report = p['report']
     job = job_id or p['job_id']
-    if not apply:
-        return {'status': 'planned', 'job_id': job, 'changed_files': len(p['changes']),
-                'paths': [c.relative_path for c in p['changes']], **report}
-    if not p['changes']:
+    record_log = bool(p['placement_plan'].moves or p['placement_plan'].pointer_moves)
+    res = placement.apply(root, p['placement_plan'], job_id=job, dry_run=not apply,
+                          snapshot=p['snapshot'], record_log=record_log)
+    if res.status == 'planned':
+        return {'status': 'planned', 'job_id': job, 'changed_files': res.changed_files,
+                'paths': list(res.paths), **report}
+    if res.status == 'unchanged':
         return {'status': 'unchanged', 'job_id': job, **report}
-    checks = snapshot_checks(p['snapshot'], p['changes'])
-    tx = apply_changes(root, job, p['changes'], checks=checks)
-    return {'status': 'applied', 'job_id': job, 'changed_files': len(tx.get('paths') or []),
-            'rollback': f'sb recover {job} --rollback', **report}
+    return {'status': 'applied', 'job_id': job, 'changed_files': res.changed_files,
+            'rollback': res.rollback, **report}

@@ -203,21 +203,38 @@ def apply(root_, job_id):
     if not active:
         return jobs.update(root_, job_id, status='needs_revision' if pending else 'applied',
                            pending=pending, applied_paths=[], moved_count=0)
-    changes.append(_registry_change(root_, moved))
-    changes.extend(projection_changes(root_, projection))
-    changes.extend(projection_changes(root_, entries))
-    if reviews is not None:
-        changes.extend(projection_changes(root_, reviews))
+    # Validate registry presence before delegating to placement.apply
+    _registry_change(root_, moved)
+    from . import placement
+    move_objs = [
+        placement.Move(row['id'], packet['destinations'][row['id']], row['pillar'], row['topic'])
+        for row in active
+    ]
+    pplan = placement.plan(
+        snapshot,
+        moves=move_objs,
+        reason=f'relocation job {job_id}',
+        evidence=(job_id, *sorted((packet.get('source_evidence') or {}).keys())),
+        rebuild_entries=True,
+        review_page_mode='always',
+        rebuild_all_mocs=False,
+        affected_domains=tuple(sorted(affected)),
+    )
     observed = dict(snapshot.read_hashes)
     for rel, raw in documents.items():
         sha = digest(raw)
         if rel in observed and observed[rel] != sha:
             raise Conflict(f'A snapshot input changed while links were scanned: {rel}')
         observed[rel] = sha
-    checks = cls.snapshot_checks(replace(snapshot, read_hashes=observed), changes)
-    return jobs.finish_transaction(root_, job_id,
-        {'status': 'partial' if pending else 'applied', 'pending': pending,
-         'moved_count': len(moved), 'projection_metrics': projection.metrics}, changes, checks=checks)
+    res = placement.apply(
+        root_,
+        pplan,
+        job_id=job_id,
+        snapshot=replace(snapshot, read_hashes=observed),
+        finish_job_update={'status': 'partial' if pending else 'applied', 'pending': pending,
+                           'moved_count': len(moved)},
+    )
+    return res.job_state
 
 
 def _stage_moves(root_, snapshot, packet, moves):

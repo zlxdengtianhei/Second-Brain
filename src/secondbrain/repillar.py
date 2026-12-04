@@ -31,12 +31,11 @@ from pathlib import Path
 from . import jobs
 from . import layout as layouts
 from . import levels
-from .classification import projection_changes, snapshot_checks, writable_snapshot
-from .curation import _serialise_taxonomy
-from .flatten import referrers, stale_pages
-from .moc import build_mocs
-from .store import Change, Conflict, apply_changes, digest, read_bytes
-from .vault import parse_note, patch_frontmatter, placement_updates, read_snapshot, with_topic
+from . import placement
+from . import pointers as pointer_store
+from .classification import writable_snapshot
+from .store import Conflict, digest
+from .vault import parse_note, read_snapshot
 
 #: Characters of a pillar name (the longest name `sb advise` allows, in either card language).
 NAME_MAX = 48
@@ -221,8 +220,46 @@ def plan(root: Path, spec: dict) -> dict:
     for cid, (old, new) in moves.items():
         after_count[old] -= 1
         after_count[new] += 1
-    emptied = {name for name in pillars if before_count[name] > 0 and after_count[name] <= 0
-               and name not in {t['name'] for t in targets}}
+    current_ptrs = pointer_store.load(root)
+    explicit_ptr_specs = list(spec.get('pointer_moves') or ())
+    explicit_ptr_keys = {(pm['domain'], pm['old_pillar'], pm['into']) for pm in explicit_ptr_specs}
+    # Count pointers sitting on pillars of this MOC; auto-move pointers off an emptied pillar when
+    # there is an unambiguous single target pillar.
+    ptr_before = Counter(r['pillar'] for r in current_ptrs if r.get('domain') in sharing)
+    ptr_after = Counter(ptr_before)
+    pointer_moves: list[placement.PointerMove] = []
+    for pm in explicit_ptr_specs:
+        pointer_moves.append(placement.PointerMove(
+            domain=pm['domain'], old_pillar=pm['old_pillar'], new_pillar=pm['new_pillar'], into=pm['into'],
+        ))
+        if pm['domain'] in sharing:
+            ptr_after[pm['old_pillar']] -= 1
+            ptr_after[pm['new_pillar']] += 1
+
+    emptied_candidates = {name for name in pillars if before_count[name] > 0 and after_count[name] <= 0
+                          and name not in {t['name'] for t in targets}}
+    pillar_map: dict[str, dict[str, object]] = {}
+    target_names = [t['name'] for t in targets]
+    for old_p in sorted(emptied_candidates):
+        dangling_ptrs = [
+            r for r in current_ptrs
+            if r.get('domain') in sharing and r.get('pillar') == old_p
+            and (r.get('domain'), r.get('pillar'), r.get('into')) not in explicit_ptr_keys
+        ]
+        if dangling_ptrs and len(target_names) == 1:
+            dest_p = target_names[0]
+            for r in dangling_ptrs:
+                pointer_moves.append(placement.PointerMove(
+                    domain=r['domain'], old_pillar=old_p, new_pillar=dest_p, into=r['into'],
+                ))
+                ptr_after[old_p] -= 1
+                ptr_after[dest_p] += 1
+        if len(target_names) == 1:
+            pillar_map.setdefault(domain, {})[old_p] = target_names[0]
+        elif len(target_names) > 1:
+            pillar_map.setdefault(domain, {})[old_p] = list(target_names)
+
+    emptied = {name for name in emptied_candidates if ptr_after[name] <= 0}
     sources = Counter(old for old, _ in moves.values())
     anchor = spec.get('source_pillar') or (sources.most_common(1)[0][0] if len(sources) == 1 else None)
 
@@ -234,79 +271,45 @@ def plan(root: Path, spec: dict) -> dict:
             p['why'] = whys[p['name']]
         p['topics'] = levels.pillar_topics(p)
     new_tax['pillars'] = ordered
-    new_pillars = {p['name']: p for p in ordered}
 
-    changes = []
-    tax_rel = lay.taxonomy_path(moc)
-    tax_before = read_bytes(root, tax_rel)
-    tax_after = _serialise_taxonomy(new_tax)
-    if tax_before != tax_after:
-        changes.append(Change(tax_rel, None if tax_before is None else digest(tax_before), tax_after))
-    updated = dict(snapshot.cards)
-    for cid in sorted(moves):
-        card = snapshot.cards[cid]
-        target = moves[cid][1]
-        raw = patch_frontmatter(card.raw, placement_updates(target, target))
-        fm, body = parse_note(raw)
-        stored, _ = parse_note(card.raw)
-        if (body != card.body or {k: v for k, v in stored.items() if k not in PLACEMENT}
-                != {k: v for k, v in fm.items() if k not in PLACEMENT} or not _only_placement_lines(card.raw, raw)):
-            raise ValueError(f'the move would change more of the card than its pillar line: {cid}')
-        changes.append(Change(card.path, card.sha256, raw))
-        updated[cid] = replace(card, raw=raw, fm=with_topic(fm, new_pillars), sha256=digest(raw))
-    registry_raw = read_bytes(root, lay.registry)
-    if registry_raw is not None and moves:
-        data = json.loads(registry_raw)
-        notes = data.get('notes') if isinstance(data, dict) else None
-        if isinstance(notes, list):
-            for i, note in enumerate(notes):
-                if isinstance(note, dict) and note.get('id') in moves:
-                    note = {k: v for k, v in note.items() if k != 'topic'}
-                    note['pillar'] = moves[note['id']][1]
-                    notes[i] = note
-            after = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-            if after != registry_raw:
-                changes.append(Change(lay.registry, digest(registry_raw), after))
-    projected = replace(snapshot, cards=updated, taxonomies={**snapshot.taxonomies, moc: new_tax})
-    # every map: another map's page names this map's pillar pages, whose numbers may change
-    projection = build_mocs(projected)
-    pages = projection_changes(root, projection)
-    changes.extend(pages)
-    stale = stale_pages(root, moc, projection)
-    changes.extend(stale)
-    # HOME counts the map pages, and the daily review page names pillars: both as the move leaves the vault
-    from .projections import current_day, entry_projection, planned_paths, review_projection
-    from .reviews import available as reviews_available
-    written, removed = planned_paths(changes)
-    day = current_day()
-    entries = entry_projection(projected, day, final_paths=written | set(projection.files), removed_paths=removed)
-    reviews = review_projection(projected, day, extra_targets=entries.files) if reviews_available() else None
-    if reviews is not None and not any(rel.endswith('.md') and read_bytes(root, rel) is not None
-                                       for rel in reviews.files):
-        reviews = None  # no review page of today yet: this move does not start one
-    entry_pages = projection_changes(root, entries) + (projection_changes(root, reviews) if reviews else [])
-    changes.extend(entry_pages)
-    linked = referrers(root, [c.relative_path for c in stale],
-                       {**projection.files, **entries.files, **(reviews.files if reviews else {})})
-    if linked:
-        shown = '; '.join(f'{page} ← {", ".join(files)}' for page, files in linked.items())
-        raise Conflict(f'pages this move removes or renames are still named by files the program does not write: '
-                       f'{shown}. Change those links first.')
+    move_objs = [placement.Move(cid, domain, moves[cid][1], moves[cid][1]) for cid in sorted(moves)]
+    pplan = placement.plan(
+        snapshot,
+        moves=move_objs,
+        pointer_moves=pointer_moves,
+        taxonomy_overrides={moc: new_tax},
+        pillar_map=pillar_map,
+        reason=f'repillar ({spec.get("from") or "manual"})',
+        evidence=tuple(spec.get('evidence') or ()),
+        rebuild_entries=True,
+        review_page_mode='if_exists',
+        rebuild_all_mocs=True,
+        only_placement_lines=True,
+    )
+    key = json.dumps([
+        {cid: {'from': old, 'to': new} for cid, (old, new) in sorted(moves.items())},
+        sorted(whys.items()),
+        snapshot.fingerprint,
+    ], ensure_ascii=False)
+    default_job_id = 'repillar-' + digest(key.encode('utf-8'))[:16]
+    staged = placement._stage(root, pplan, snapshot=snapshot, job_id=default_job_id)
+
     report = {
         'domain': domain, 'moc': moc, 'from': spec.get('from'),
         'moved': {cid: {'from': old, 'to': new} for cid, (old, new) in sorted(moves.items())},
+        'pointer_moves': list(staged.pointer_move_records),
         'cards_changed': len(moves), 'already_there': sorted(already),
         'kept_in_place': sorted(spec.get('kept') or []),
         'pillars_added': [t['name'] for t in targets if t['name'] not in pillars],
         'pillars_removed': sorted(emptied), 'pillars_renumbered': renumbered,
-        'pillars_after': [{'name': p['name'], 'order': p['order'], 'cards': after_count[p['name']]} for p in ordered],
-        'pages_written': len(pages), 'entry_pages_written': [c.relative_path for c in entry_pages],
-        'pages_removed': [c.relative_path for c in stale],
-        'projection_issues': projection.issues,
+        'pillars_after': [{'name': p['name'], 'order': p['order'],
+                           'cards': after_count[p['name']] + ptr_after[p['name']]} for p in ordered],
+        'pages_written': staged.pages_written, 'entry_pages_written': staged.entry_pages_written,
+        'pages_removed': staged.pages_removed,
+        'projection_issues': staged.projection.issues,
     }
-    key = json.dumps([report['moved'], sorted(whys.items()), snapshot.fingerprint], ensure_ascii=False)
-    return {'snapshot': snapshot, 'changes': changes, 'report': report,
-            'job_id': 'repillar-' + digest(key.encode('utf-8'))[:16]}
+    return {'snapshot': snapshot, 'changes': staged.changes, 'report': report,
+            'job_id': default_job_id, 'placement_plan': pplan}
 
 
 def _unused(root: Path, job_id: str) -> str:
@@ -320,16 +323,15 @@ def _unused(root: Path, job_id: str) -> str:
 
 
 def run(root: Path, spec: dict, *, apply: bool = False, job_id: str | None = None) -> dict:
-    """Plan, or with ``apply`` write, the move of ``spec``."""
+    """Plan, or with ``apply`` write, the move of ``spec`` via :mod:`secondbrain.placement`."""
     p = plan(root, spec)
     report = p['report']
     job = job_id or _unused(root, p['job_id'])
-    if not apply:
-        return {'status': 'planned', 'job_id': job, 'changed_files': len(p['changes']),
-                'paths': [c.relative_path for c in p['changes']], **report}
-    if not p['changes']:
+    res = placement.apply(root, p['placement_plan'], job_id=job, dry_run=not apply, snapshot=p['snapshot'])
+    if res.status == 'planned':
+        return {'status': 'planned', 'job_id': job, 'changed_files': res.changed_files,
+                'paths': list(res.paths), **report}
+    if res.status == 'unchanged':
         return {'status': 'unchanged', 'job_id': job, **report}
-    checks = snapshot_checks(p['snapshot'], p['changes'])
-    tx = apply_changes(root, job, p['changes'], checks=checks)
-    return {'status': 'applied', 'job_id': job, 'changed_files': len(tx.get('paths') or []),
-            'rollback': f'sb recover {job} --rollback', **report}
+    return {'status': 'applied', 'job_id': job, 'changed_files': res.changed_files,
+            'rollback': res.rollback, **report}
