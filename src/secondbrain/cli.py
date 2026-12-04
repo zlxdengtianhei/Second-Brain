@@ -166,13 +166,18 @@ def parser():
     explain.add_argument('--job', help='Continue this explain job (after host sub-agents submitted)')
     explain.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
     explain.add_argument('--prepare-only', action='store_true', help='Freeze the tree; no model call')
-    advise = sub.add_parser('advise', help="A model's advice whether one large pillar splits (into pillars, a new "
-                            'domain, or not); kept for sb status, nothing is split')
-    advise.add_argument('--pillar', required=True, help='The pillar')
-    advise.add_argument('--domain', help='Its domain (when the pillar name is in several)')
-    advise.add_argument('--job', help='Continue this advice job (after host sub-agents submitted)')
-    advise.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
-    advise.add_argument('--prepare-only', action='store_true', help='Freeze the evidence; no model call')
+    regroup = sub.add_parser('regroup', help='Closed-loop regrouping of an oversize pillar (home cards + pointers): '
+                             'batch-plan with a model or --plan and apply atomically via placement')
+    regroup.add_argument('--pillar', help='Target pillar (omit to auto-pick the largest oversize pillar)')
+    regroup.add_argument('--domain', help='Its domain (when the pillar name is in several, or to filter --scan)')
+    regroup.add_argument('--scan', action='store_true', help='List oversize pillars (home + pointers >= threshold)')
+    regroup.add_argument('--threshold', type=int, help='Override PILLAR_REVIEW_AT signal threshold')
+    regroup.add_argument('--plan', type=Path, help='Apply/preview a validated regroup plan JSON directly')
+    regroup.add_argument('--job', help='Continue or apply this regroup job')
+    regroup.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
+    regroup.add_argument('--prepare-only', action='store_true', help='Freeze the batch evidence packet; no model call')
+    regroup.add_argument('--apply', action='store_true', help='Commit the regroup plan via placement.apply')
+    regroup.add_argument('--no-review', action='store_true', help='Skip independent review when running with a model')
     export = sub.add_parser('export', help="Write one map's cards up as an article (Markdown, optional HTML)")
     scope = export.add_mutually_exclusive_group()
     scope.add_argument('--domain', help='The map (MOC) of this domain')
@@ -263,22 +268,37 @@ def _explain(args, root: Path) -> dict:
     return run_job(root, job_id, producer=producer, reviewer=review)
 
 
-def _advise(args, root: Path) -> dict:
-    """`sb advise`: the models of `sb explain` (cheap ones in the examples; [explain], else [export], else
-    [executor]) write and review the advice."""
-    from . import advise
+def _regroup(args, root: Path) -> dict:
+    """`sb regroup`: closed-loop oversize pillar regrouping via :mod:`secondbrain.regroup` & `placement`."""
+    from . import regroup
     from .executors.factory import build
-    from .runner import run_job
-    job_id = args.job or advise.prepare(root, domain=args.domain, pillar=args.pillar)['job_id']
+    from .vault import read_snapshot
+    if args.scan:
+        oversize = regroup.scan_oversize(read_snapshot(root), threshold=args.threshold, domain=args.domain)
+        return {'status': 'scanned', 'oversize': oversize, 'count': len(oversize)}
+    if args.plan:
+        plan_spec = json.loads(Path(args.plan).read_text(encoding='utf-8'))
+        return regroup.run(
+            root, domain=args.domain, pillar=args.pillar, plan_spec=plan_spec,
+            apply_changes=args.apply, threshold=args.threshold,
+        )
     if args.prepare_only:
+        job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
+                                             threshold=args.threshold)['job_id']
         return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
+    if args.job and jobs.load(root, args.job).get('candidate'):
+        return regroup.apply(root, args.job, dry_run=not args.apply, require_review=not args.no_review)
     settings = config.current()
     writer = settings.explain.writer or settings.export.writer
     reviewer = settings.explain.reviewer or settings.export.reviewer
     if writer or reviewer:
         settings = replace(settings, producer=writer or settings.producer, reviewer=reviewer or settings.reviewer)
     producer, review = build(settings, args.executor, vault=str(root))
-    return run_job(root, job_id, producer=producer, reviewer=review)
+    return regroup.run(
+        root, domain=args.domain, pillar=args.pillar, producer=producer,
+        reviewer=None if args.no_review else review,
+        apply_changes=args.apply, threshold=args.threshold, require_review=not args.no_review,
+    )
 
 
 def _ingest(args, root: Path) -> list:
@@ -622,8 +642,8 @@ def main(argv=None):
             result = _export(args, root)
         elif cmd == 'explain':
             result = _explain(args, root)
-        elif cmd == 'advise':
-            result = _advise(args, root)
+        elif cmd == 'regroup':
+            result = _regroup(args, root)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return 0
     except ExecutorFailure as exc:

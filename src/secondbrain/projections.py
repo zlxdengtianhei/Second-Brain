@@ -210,8 +210,7 @@ def back_up(snapshot, ids, T) -> list[str]:
         if links:
             shown_links = T['domain_sep'].join(x[1] for x in links[:4])
             if len(links) > 4:
-                more = f'（其余 {len(links) - 4} 条）' if labels.language() == 'zh' else f' ({len(links) - 4} more)'
-                shown_links += more
+                shown_links += T['back_up_links_more'].format(n=len(links) - 4)
             out.append(T['back_up_links'].format(links=shown_links))
         crossing = _cross_lines(snapshot, domain, pillar, cards, T)
         out.extend(crossing[:CROSS_LINES])
@@ -394,13 +393,11 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     catalog = snapshot.catalog
     directory_counts = _directory_counts(snapshot.root, final_paths, removed_paths)
     T = labels.pages()
-    lang = labels.language()
     rows = [T['inventory'].format(date=today, cards=len(snapshot.cards), domains=len(catalog['domains']),
                                   missing=missing), '', *T['track_table']]
     def _dom_cell(d: str) -> str:
         if ptr_counts[d] > 0:
-            return (f'{d} {counts[d]}（含指针 {ptr_counts[d]}）' if lang == 'zh'
-                    else f'{d} {counts[d]} (incl. {ptr_counts[d]} ptr)')
+            return T['domain_cell_pointers'].format(domain=d, total=counts[d], ptrs=ptr_counts[d])
         return f'{d} {counts[d]}'
     for track in catalog['tracks']:
         rows.append(f'| {track["title"]} | ' + T['domain_sep'].join(_dom_cell(d) for d in track['domains']) + ' |')
@@ -447,7 +444,7 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
                 ptr_n = len(unique_ids - home_ids)
                 line = T['map_line'].format(path=f'{lay.mocs}/{title}', title=title, n=len(unique_ids))
                 if ptr_n > 0:
-                    line += (f'（其中 {ptr_n} 张经指针）' if lang == 'zh' else f' (incl. {ptr_n} via pointers)')
+                    line += T['map_line_pointers'].format(n=ptr_n)
                 home.append(line)
         home.append('')
     home += [T['stats_title'], '', stats, '', *T['maintenance']]

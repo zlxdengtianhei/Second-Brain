@@ -95,6 +95,10 @@ def _spec(kind: str) -> KindSpec:
         from . import advise as m
         return KindSpec('advise.md', 'review_advise.md', m.SCHEMA, m.REVIEW_SCHEMA,
                         m.validate, m.apply, m.check_review)
+    if kind == 'regroup':
+        from . import regroup as m
+        return KindSpec('regroup.md', 'review_regroup.md', m.SCHEMA, m.REVIEW_SCHEMA,
+                        m.validate, m.apply_reviewed, m.check_review)
     raise ValueError(f'This job kind has no model steps: {kind}')
 
 

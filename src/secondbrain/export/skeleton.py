@@ -66,8 +66,7 @@ def _card_entry(card, *, via: str = 'home', home_domain: str | None = None,
         home = home_domain or card.domain
         entry['via'] = 'pointer'
         entry['home_domain'] = home
-        entry['canonical_note'] = (f'正本在 {home} 领域' if language == 'zh'
-                                   else f'Canonical card stands in domain {home}')
+        entry['canonical_note'] = labels.export(language)['canonical_note'].format(domain=home)
     if overlap_notice:
         entry['overlap_notice'] = overlap_notice
     return entry

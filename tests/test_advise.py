@@ -140,12 +140,13 @@ def test_an_advice_the_last_review_still_revises_is_kept_with_that_review(vault)
 
 
 def test_the_command_freezes_the_evidence_without_a_model(vault, capsys):
-    code = cli.main(['--vault', str(vault), 'advise', '--pillar', PILLAR, '--prepare-only'])
+    # Standalone `sb advise` CLI was retired into closed-loop `sb regroup` in Wave 1.
+    code = cli.main(['--vault', str(vault), 'regroup', '--pillar', PILLAR, '--prepare-only'])
     out, err = capsys.readouterr()
     assert code == 0, err
     result = json.loads(out)
     assert result['status'] == 'prepared' and result['evidence']['pillar']['name'] == PILLAR
-    assert jobs.load(vault, result['job_id'])['kind'] == 'advice'
+    assert jobs.load(vault, result['job_id'])['kind'] == 'regroup'
 
 
 def test_without_networkx_the_command_names_the_extra(vault, monkeypatch):

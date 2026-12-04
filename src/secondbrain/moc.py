@@ -429,8 +429,7 @@ def _render_root(moc_title, moc_domains, narrative, pillars, pillar_counts,
         ptr_n = ptr_counts.get((name, order), 0)
         if ptr_n > 0:
             total = count + ptr_n
-            line = ("- %s（%d 卡，其中 %d 张经指针）" % (l0, total, ptr_n)) if lang == "zh" else (
-                "- %s (cards: %d, incl. %d via pointers)" % (l0, total, ptr_n))
+            line = labels.overlap()["pillar_line_with_pointers"] % (l0, total, ptr_n)
         else:
             line = L["pillar_line"] % (l0, count)
         if len(links) > 1:

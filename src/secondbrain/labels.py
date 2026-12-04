@@ -182,6 +182,7 @@ PAGES = {
         'back_up_why': '  - 它回答：{why}',
         'back_up_recap': '  - 串起来：{recap}',
         'back_up_links': '  - 这几张怎样连：{links}',
+        'back_up_links_more': '（其余 {n} 条）',
         'back_up_alone': '  - 这几张之间没有直接关系；在支柱页里看它们各连到哪几张。',
         'back_up_link': '「{a}」{type}「{b}」',
         'back_up_cross_same': '  - 跨领域：「{a}」这个概念在「{domain}」领域也有一张卡：{b}',
@@ -226,7 +227,9 @@ PAGES = {
         # the project is installed from its folder; a PyPI package with the same name is someone else's
         'install': '在 Second-Brain 目录（安装 `sb` 的那个目录）里运行 `pip install -e ".[{extra}]"`',
         'domains_title': '## 领域入口',
+        'domain_cell_pointers': '{domain} {total}（含指针 {ptrs}）',
         'map_line': '- [[{path}|{title}]] · {n} 张',
+        'map_line_pointers': '（其中 {n} 张经指针）',
         'stats_title': '## 库存',
         'maintenance': [
             '## 录入与维护', '',
@@ -267,6 +270,7 @@ PAGES = {
         'back_up_why': '  - It answers: {why}',
         'back_up_recap': '  - Together: {recap}',
         'back_up_links': '  - How they connect: {links}',
+        'back_up_links_more': ' ({n} more)',
         'back_up_alone': '  - These cards link to none of the others; the pillar page shows what each one links to.',
         'back_up_link': '"{a}" {type} "{b}"',
         'back_up_cross_same': '  - Across domains: the concept of "{a}" also has a card in "{domain}": {b}',
@@ -314,7 +318,9 @@ PAGES = {
         'review_no_extra': 'The review page needs the review extra: {install}, then run `sb daily --apply`.',
         'install': 'run `pip install -e ".[{extra}]"` in your Second-Brain folder (the one `sb` was installed from)',
         'domains_title': '## Maps',
+        'domain_cell_pointers': '{domain} {total} (incl. {ptrs} ptr)',
         'map_line': '- [[{path}|{title}]] · cards: {n}',
+        'map_line_pointers': ' (incl. {n} via pointers)',
         'stats_title': '## Inventory',
         'maintenance': [
             '## Ingest and maintenance', '',
@@ -346,14 +352,16 @@ EXPORT = {
     'zh': {'hint': '> Typora：偏好设置 → Markdown → 勾选“内联公式”（Inline Math），然后重开 Typora；本文的行内公式写作 `$…$`。',
            'unused': '未写进正文的卡', 'residual': '未归类的卡', 'flag': '〔此段复核未通过：{reason}〕',
            'missing': '〔此处缺一段，没有写成：{reason}。这一段本来要写这些卡：{cards}〕', 'card_sep': '、',
-           'unchecked': '〔本文的公式未经 MathJax 解析检查：{reason}〕'},
+           'unchecked': '〔本文的公式未经 MathJax 解析检查：{reason}〕',
+           'canonical_note': '正本在 {domain} 领域'},
     'en': {'hint': '> Typora: Preferences → Markdown → tick "Inline Math", then reopen Typora; inline formulas here '
                    'are written `$…$`.',
            'unused': 'Cards not used in the text', 'residual': 'Unclassified cards',
            'flag': '[This paragraph did not pass review: {reason}]',
            'missing': '[A part is missing here; it was not written: {reason}. It was to cover these cards: {cards}]',
            'card_sep': ', ',
-           'unchecked': '[The formulas of this article were not parse-checked by MathJax: {reason}]'},
+           'unchecked': '[The formulas of this article were not parse-checked by MathJax: {reason}]',
+           'canonical_note': 'Canonical card stands in domain {domain}'},
 }
 
 
@@ -488,6 +496,47 @@ def export(lang: str | None = None) -> dict:
 def pages(lang: str | None = None) -> dict:
     """HOME, entry block and review page text for ``lang`` (default: configured)."""
     return PAGES[lang or language()]
+
+
+#: Default one-sentence overlap notice text (:func:`secondbrain.membership.overlap_notice`).
+OVERLAP = {
+    'zh': {
+        'prefix': '提示：可能重复——',
+        'sep': '；',
+        'end': '。',
+        'list_sep': '、',
+        'cross_domain': '此卡跨领域共享（正本在 {home}，另关联 {others}），不同领域复习时会分别出现',
+        'multi_source': '由 {n} 份来源合并而成',
+        'multi_source_active': '含多源合并记录',
+        'relations': '与其他卡存在关联（{tags}）',
+        'pillar_line_with_pointers': '- %s（%d 卡，其中 %d 张经指针）',
+    },
+    'en': {
+        'prefix': 'Note: possible overlap — ',
+        'sep': '; ',
+        'end': '.',
+        'list_sep': ', ',
+        'cross_domain': 'shared across domains (canonical in {home}, also linked from {others}); '
+                        'appears separately when reviewing each domain',
+        'multi_source': 'merged from {n} sources',
+        'multi_source_active': 'contains an active multi-source merge',
+        'relations': 'closely related to other cards ({tags})',
+        'pillar_line_with_pointers': '- %s (cards: %d, incl. %d via pointers)',
+    },
+}
+
+
+def overlap(lang: str | None = None) -> dict:
+    """Overlap notice text for ``lang`` (default: configured)."""
+    return OVERLAP[lang or language()]
+
+
+#: Catch-all pillar names forbidden by :mod:`secondbrain.regroup`.
+FORBIDDEN_PILLAR_NAMES = frozenset({
+    '其他', '其它', '杂项', '未分类', '综合', '其余',
+    'other', 'others', 'misc', 'miscellaneous', 'uncategorized',
+})
+FORBIDDEN_PILLAR_SUBSTRINGS = ('其他', '其它', '杂项')
 
 
 #: Words :func:`secondbrain.textnorm.near_same` leaves out before it compares two texts: pointers ("this"), question

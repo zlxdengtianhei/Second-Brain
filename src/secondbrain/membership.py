@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
-from . import levels
+from . import labels, levels
 from . import pointers as pointer_store
 
 #: Relation types that indicate strong conceptual overlap or sibling contrast.
@@ -244,32 +244,16 @@ def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
     if not other_domains and not is_multi_source and not rel_tags:
         return None
 
-    if lang == 'zh':
-        reasons: list[str] = []
-        if other_domains:
-            others = '、'.join(other_domains)
-            reasons.append(f'此卡跨领域共享（正本在 {card.domain}，另关联 {others}），不同领域复习时会分别出现')
-        if is_multi_source:
-            if distinct_sources >= 2:
-                reasons.append(f'由 {distinct_sources} 份来源合并而成')
-            else:
-                reasons.append('含多源合并记录')
-        if rel_tags:
-            reasons.append(f'与其他卡存在关联（{"、".join(rel_tags)}）')
-        return '提示：可能重复——' + '；'.join(reasons) + '。'
-
-    reasons_en: list[str] = []
+    T = labels.overlap(lang)
+    reasons: list[str] = []
     if other_domains:
-        others = ', '.join(other_domains)
-        reasons_en.append(
-            f'shared across domains (canonical in {card.domain}, also linked from {others}); '
-            'appears separately when reviewing each domain'
-        )
+        others = T['list_sep'].join(other_domains)
+        reasons.append(T['cross_domain'].format(home=card.domain, others=others))
     if is_multi_source:
         if distinct_sources >= 2:
-            reasons_en.append(f'merged from {distinct_sources} sources')
+            reasons.append(T['multi_source'].format(n=distinct_sources))
         else:
-            reasons_en.append('contains an active multi-source merge')
+            reasons.append(T['multi_source_active'])
     if rel_tags:
-        reasons_en.append(f'closely related to other cards ({", ".join(rel_tags)})')
-    return 'Note: possible overlap — ' + '; '.join(reasons_en) + '.'
+        reasons.append(T['relations'].format(tags=T['list_sep'].join(rel_tags)))
+    return T['prefix'] + T['sep'].join(reasons) + T['end']

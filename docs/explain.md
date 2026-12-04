@@ -31,10 +31,10 @@ its bytes stay in the rollback journal. The result lists `topics_before` per car
 its cards group by their relations (the method of the topic split proposals). 40 cards stay together. The number
 is a reference for looking again, not a limit.
 
-Whether it should split, and how, depends on what the cards say. `sb advise` asks a model:
+Whether it should split, and how, depends on what the cards say. `sb regroup` runs the closed loop (plan + atomic apply via `placement`):
 
 ```bash
-sb advise --pillar <pillar> [--domain <domain>] --executor api
+sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply
 ```
 
 The program freezes the evidence: the domain's question and pillars, the pillar's `why`, its cards in the groups of
@@ -60,8 +60,7 @@ sb repillar --plan <file.json>                               # {"pillars": [{"na
 sb recover <job> --rollback                                  # every byte back
 ```
 
-It takes an advice only when its review accepted it and while the pillar's cards and links are the ones it judged;
-otherwise it names the `sb advise` command to ask again. A card that no group took (`scattered`) stays where it was
+It carries out a manual move or a plan file via `placement`. A card that no group took (`scattered`) stays where it was
 (`kept_in_place`). The command judges no meaning and asks no model. One transaction changes only: the `pillar` line
 of each moved card (and its `topic` line, when it had one; every other byte stays, and the plan checks the card line
 by line), the same fields of the registry notes, the taxonomy file, the map pages, `HOME.md`, and today's review page

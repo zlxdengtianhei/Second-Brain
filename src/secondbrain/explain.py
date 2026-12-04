@@ -585,7 +585,7 @@ details{border-left:2px solid var(--line);margin:8px 0 8px 4px;padding:2px 0 2px
 summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ ";color:var(--muted)}details[open]>summary::before{content:"▾ "}
 .kind{display:inline-block;font-size:.75rem;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 5px;margin-right:6px;vertical-align:1px}
 .title{font-weight:600}.where{color:var(--muted);font-size:.9rem}.explain{margin:4px 0}.recap{background:var(--soft);padding:6px 10px;border-radius:6px;margin:6px 0}
-.cross{color:var(--muted);font-size:.9rem;margin:6px 0}.seen{color:var(--muted);margin:6px 0}.warn{color:var(--warn);font-size:.9rem}.more{color:var(--muted);font-size:.9rem}a.ref{color:var(--accent);text-decoration:none;border-bottom:1px dotted}
+.cross{color:var(--muted);font-size:.9rem;margin:6px 0}.notice{color:var(--muted);font-size:.9rem;margin:6px 0}.seen{color:var(--muted);margin:6px 0}.warn{color:var(--warn);font-size:.9rem}.more{color:var(--muted);font-size:.9rem}a.ref{color:var(--accent);text-decoration:none;border-bottom:1px dotted}
 .step{border:1px solid var(--line);border-radius:10px;padding:16px;min-height:180px}.step.back{background:var(--soft)}.count{color:var(--muted);font-size:.9rem;margin-bottom:6px}
 .qa{margin:10px 0}.q{font-weight:600}.a{display:none;margin-top:4px}.a.on{display:block}.nav{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .nav button,.showa{border:1px solid var(--line);background:none;color:var(--fg);padding:6px 14px;border-radius:8px;cursor:pointer;font:inherit}
@@ -656,7 +656,7 @@ def to_html(page: dict) -> str:
                          for fc in n.get('flashcards') or [])
             if not qa:
                 qa = f'<div class="qa"><div class="a">{_html_text(page, n["explain"])}</div></div>'
-            notice_html = (f'<div class="cross">{esc(n["overlap_notice"])}</div>'
+            notice_html = (f'<div class="notice">{esc(n["overlap_notice"])}</div>'
                            if n.get('overlap_notice') else '')
             steps.append(f'<div class="step" hidden><div class="count">{esc(w["step"] % (i, total))}</div>'
                          f'<div><span class="kind">{esc(w["card"])}</span><b>{esc(n["title"])}</b></div>'

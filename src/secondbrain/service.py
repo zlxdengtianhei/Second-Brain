@@ -60,15 +60,16 @@ class Service:
         conflicts = open_conflicts(self.root, s)
         waiting = self.needs_review()
         owner = Counter(i['owner_reason'] for i in self.owner_items(scanned=items, conflicts=conflicts))
-        topic_hints = hints(s)
         from . import pointers as pointer_store
-        cross = bridges.report(s.cards, pointer_store.load(self.root))
+        ptr_rows = pointer_store.load(self.root)
+        topic_hints = hints(s, ptr_rows)
+        cross = bridges.report(s.cards, ptr_rows)
         # whether a bridge can be strong at all: a catalog without the strong type writes every bridge weak
         cross['strong_type'] = bool(bridges.declared(s.catalog or {})['strong'])
-        from .advise import lookup
-        for h in topic_hints['oversize']:  # a pillar past the line: the kept advice, or how to ask for it
+        from .regroup import lookup as regroup_lookup
+        for h in topic_hints['oversize']:  # a pillar past the line: regroup result or sb regroup command
             if h.get('level') == 'pillar':
-                h.update(lookup(self.root, s, h['domain'], h['pillar']))
+                h.update(regroup_lookup(self.root, s, h['domain'], h['pillar'], ptr_rows))
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
@@ -77,10 +78,9 @@ class Service:
                 **({'topics_hint': f'topics past one map page ({MAX_TOPIC} cards): sb curate --domain <domain> '
                                    'gets proposals for how to split them'}
                    if any(h.get('level') != 'pillar' for h in topic_hints['oversize']) else {}),
-                **({'pillars_hint': f'pillars without topics of their own at {PILLAR_REVIEW_AT} cards or more: '
-                                    'look again whether to split them; each has a proposal by its relations '
-                                    '(the line is a reference, 40 cards stay together); sb advise asks a model '
-                                    'whether to split into pillars, into a new domain, or not'}
+                **({'pillars_hint': f'pillars without topics of their own at {PILLAR_REVIEW_AT} members or more '
+                                    '(home cards + pointers): run `sb regroup --apply` to batch-regroup into '
+                                    'sibling pillars, split a new domain, or record keep with revisit conditions'}
                    if any(h.get('level') == 'pillar' for h in topic_hints['oversize']) else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
