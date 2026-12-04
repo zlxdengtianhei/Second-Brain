@@ -461,15 +461,15 @@ def test_a_pillar_page_with_a_pointer_is_built_again_when_the_canonical_card_cha
 
 def test_retired_bridge_rows_are_ignored_and_not_queued_as_reread(tmp_path):
     """Retired BRIDGE rows and waiting()/reread queue entries are no longer produced."""
-    root, result = one_chunk(tmp_path, 'extends')
+    root, result = one_chunk(tmp_path, 'same')
     assert result['status'] == 'applied'
     now = reviews.now_local()
-    assert reviews.queue(root, now)['reread_count'] == 0
+    assert 'reread_count' not in reviews.queue(root, now)
     existing = read_snapshot(root).cards[EXISTING]
     raw = (root / existing.path).read_text(encoding='utf-8')
     (root / existing.path).write_text(raw.replace('已有卡正文', '已有卡正文改了', 1), encoding='utf-8')
     after = reviews.queue(root, now)
-    assert after['reread_count'] == 0
+    assert 'reread_count' not in after
     assert 'waiting' not in service.Service(root).status()['cross_domain']
 
 

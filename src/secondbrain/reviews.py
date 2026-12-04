@@ -105,7 +105,7 @@ def status(root: Path, now: datetime) -> dict:
 
 
 def queue(root: Path, now: datetime, *, new_per_day: int | None = None, domains=(), limit: int | None = None,
-          questions: bool = False, section: str | None = None, snapshot=None) -> dict:
+          questions: bool = False, section: str | None = None, snapshot=None, policy=None) -> dict:
     """`sb review queue`; the daily review page passes the snapshot it already read."""
     rr = _registry()
     snapshot = snapshot or read_snapshot(root)
@@ -113,10 +113,10 @@ def queue(root: Path, now: datetime, *, new_per_day: int | None = None, domains=
     def read_card(meta):
         return snapshot.cards[meta.id].body
     report = rr.queue_report(review_dir(root), card_metas(snapshot), now,
-                             new_per_day=rr.DEFAULT_NEW_PER_DAY if new_per_day is None else new_per_day,
+                             new_per_day=new_per_day,
                              domains=tuple(domains or ()), read_card=read_card if questions else None,
                              limit=limit, section=section or default_section(), taxonomy=taxonomy(snapshot),
-                             cache_dir=cache_dir(root))
+                             cache_dir=cache_dir(root), policy=policy)
     # `cycle_breaks` counts the not-yet-learned cards the queue took out of prerequisite order; the cycles
     # themselves are counted as `sb refresh` and `sb status` count them, over the whole vault
     from .moc import prerequisite_cycles
@@ -166,16 +166,21 @@ def parse_item(text: str) -> dict:
 
 
 def log(root: Path, card: str, now: datetime, *, rating: int | None = None, items=(), grader: str | None = None,
-        device: str | None = None, fmt: str = 'jsonl') -> dict:
+        device: str | None = None, fmt: str = 'jsonl', domain: str | None = None) -> dict:
+    from . import membership
     rr = _registry()
     snapshot = read_snapshot(root)
     if card not in snapshot.cards:
         raise ValueError(f'No card with id {card!r}')
     if rating is None and not items:
         raise ValueError('give --rating or at least one --item')
+    valid_domains = membership.domains_of(card, snapshot)
+    scope_domain = domain if domain is not None else snapshot.cards[card].domain
+    if domain is not None and valid_domains and domain not in valid_domains:
+        raise ValueError(f'Domain {domain!r} is not a member domain of card {card!r} ({", ".join(valid_domains)})')
     return rr.log_review(review_dir(root), card, device=device or rr.default_device_id(), now=now,
                          mode='agent', rating=rating, items=list(items) or None, grader=grader, fmt=fmt,
-                         cache_dir=cache_dir(root))
+                         cache_dir=cache_dir(root), domain=scope_domain or None)
 
 
 def import_sr(root: Path, now: datetime, *, device: str | None = None, fmt: str = 'jsonl',

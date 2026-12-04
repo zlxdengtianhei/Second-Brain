@@ -302,11 +302,18 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
     queue = reviews.queue(snapshot.root, now, snapshot=snapshot)
     due = [{'id': r['id'], 'title': r['title'], 'path': r['path'][:-3], 'domain': r['domain'],
             'due': reviews.local_day(r['due'], now.tzinfo),
-            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {})}
+            **({'scope_domain': r['scope_domain']} if r.get('scope_domain') else {}),
+            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {}),
+            **({'reviewed_in_other_domains_today': r['reviewed_in_other_domains_today']}
+               if r.get('reviewed_in_other_domains_today') else {})}
            for r in queue['cards'] if r['kind'] == 'due']
     new = [{'id': r['id'], 'title': r['title'], 'path': r['path'][:-3], 'domain': r['domain'],
-            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {})}
+            **({'scope_domain': r['scope_domain']} if r.get('scope_domain') else {}),
+            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {}),
+            **({'reviewed_in_other_domains_today': r['reviewed_in_other_domains_today']}
+               if r.get('reviewed_in_other_domains_today') else {})}
            for r in queue['cards'] if r['kind'] == 'new']
+    buried = list(queue.get('buried_cross_domain') or ())
     cycles = queue['prerequisite_cycles']
     issues = ([{'code': 'learning_order_cycle', 'groups': cycles['groups'], 'cards': cycles['cards'],
                 'queue_breaks': queue['cycle_breaks'],
@@ -316,8 +323,10 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
                           'sb refresh lists the groups.'}]
               if queue['cycle_breaks'] else [])
     counts = {'scanned': len(snapshot.cards), 'due': len(due), 'new': len(new),
-              'new_available': queue['new_available'], 'new_quota': queue['new_quota']}
+              'new_available': queue['new_available'], 'new_quota': queue['new_quota'],
+              'buried_cross_domain': len(buried)}
     state = {'date': today.isoformat(), 'source': 'review registry', 'due': due, 'new': new,
+             'buried_cross_domain': buried,
              'counts': counts, 'issues': issues, 'generated_by': 'secondbrain'}
     T = labels.pages()
     lines = ['---', f'date: {today.isoformat()}', 'generated_by: secondbrain', '---', '',
@@ -327,11 +336,15 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
         lines.extend([f'## {title}', ''])
         for r in rows:
             detail = f' · {r[label]}' if label else ''
+            other = (f' · {T["reviewed_other_domains"].format(domains=T["domain_sep"].join(r["reviewed_in_other_domains_today"]))}'
+                     if r.get('reviewed_in_other_domains_today') else '')
             notice = f' · _{r["overlap_notice"]}_' if r.get('overlap_notice') else ''
-            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}{notice}')
+            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}{other}{notice}')
         if not rows:
             lines.append(T['none'])
         lines.append('')
+    if buried:
+        lines.extend([T['buried_cross_domain_note'].format(n=len(buried)), ''])
     lines.extend([T['new_left'].format(available=queue['new_available'], n=len(new), date=today.isoformat(),
                                        hour=reviews.day_start_hour()), ''])
     back = back_up(snapshot, [r['id'] for r in due + new], T)

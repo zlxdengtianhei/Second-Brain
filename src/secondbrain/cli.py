@@ -139,6 +139,7 @@ def parser():
     rqueue.add_argument('--section', help='Review section heading (default from [cards] language)')
     rlog = review_sub.add_parser('log', help='Append one agent review of a card')
     rlog.add_argument('--card', required=True)
+    rlog.add_argument('--domain', help='Domain context for this review (defaults to card home domain)')
     rlog.add_argument('--rating', type=int, choices=[1, 2, 3, 4], help='1 again, 2 hard, 3 good, 4 easy')
     rlog.add_argument('--item', action='append', default=[],
                       help='Per question: "<question text or h:id>=<1-4>[:hit|partial|miss]" (repeatable)')
@@ -436,7 +437,7 @@ def _review(args, root: Path):
     if command == 'log':
         items = [reviews.parse_item(text) for text in args.item]
         return reviews.log(root, args.card, now, rating=args.rating, items=items, grader=args.grader,
-                           device=args.device, fmt=args.log_format)
+                           device=args.device, fmt=args.log_format, domain=args.domain)
     return reviews.import_sr(root, now, device=args.device, fmt=args.log_format, dry_run=args.dry_run)
 
 
