@@ -128,7 +128,7 @@ def test_the_merge_check_judging_same_across_two_domains_writes_one_card_and_a_p
     assert not any(p.id == 'arrival-order' for p in snapshot.cards.values())
     # the second domain's pillar page carries the pointer, and only the pointer: no description of its own
     [text] = list(moc_pages(root, 'canonical card stands in').values())
-    assert 'the canonical card stands in "attention"' in text
+    assert 'the canonical card stands in "Example Attention Map"' in text
     assert OTHER_PILLAR in text
     # the record the readers use (one row, pointing by stable card id, no into_sha)
     [row] = pointers.load(root)
@@ -303,7 +303,7 @@ def test_the_chunk_reviewer_judging_same_across_two_domains_writes_a_pointer_and
     assert EXISTING in snapshot.cards and snapshot.cards[EXISTING].domain == DOMAIN
     assert not any(c.domain == OTHER_DOMAIN and c.title.startswith('Tide') for c in snapshot.cards.values())
     [text] = list(moc_pages(root, 'canonical card stands in').values())
-    assert OTHER_PILLAR in text and 'the canonical card stands in "attention"' in text
+    assert OTHER_PILLAR in text and 'the canonical card stands in "Example Attention Map"' in text
     cross = service.Service(root).status()['cross_domain']
     assert cross['pointers'] == 1 and cross['bridges'] == 0
 

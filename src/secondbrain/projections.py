@@ -234,11 +234,17 @@ def _cross_lines(snapshot, domain, pillar, cards, T) -> list[str]:
     out = []
     for card in cards:
         for b in crossref.bridged(snapshot, card):
-            line = T['back_up_cross_same' if b['strength'] == 'same' else 'back_up_cross_close'].format(
-                a=card.title, domain=b['domain_title'], b=link(b['target'], b['title']))
+            if b['strength'] == 'same':
+                key = 'back_up_cross_same'
+            elif b.get('type') == 'similar_to':
+                key = 'back_up_cross_related'
+            else:
+                key = 'back_up_cross_close'
+            line = T[key].format(a=card.title, domain=b['domain_title'], b=link(b['target'], b['title']))
             out.append(line + (T['back_up_cross_diff'].format(note=b['note'].replace('[[', '').replace(']]', '')) if b.get('note') else ''))
-        for where in crossref.pointed(snapshot, card):
-            out.append(T['back_up_cross_pointer'].format(a=card.title, domain=where))
+        if card.domain == domain:
+            for where in crossref.pointed(snapshot, card):
+                out.append(T['back_up_cross_pointer'].format(a=card.title, domain=where))
     for p in crossref.pointed_from(snapshot, domain, pillar):
         out.append(T['back_up_cross_held'].format(domain=p['domain_title'], b=link(p['target'], p['title'])))
     return out
@@ -328,6 +334,12 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
     state = {'date': today.isoformat(), 'source': 'review registry', 'due': due, 'new': new,
              'buried_cross_domain': buried,
              'counts': counts, 'issues': issues, 'generated_by': 'secondbrain'}
+    from . import membership, pointers as pointer_store
+    ptr_rows = pointer_store.load(snapshot.root) if snapshot.root is not None else []
+    multi_domain_ids = {
+        cid for cid in snapshot.cards
+        if len(membership.domains_of(cid, snapshot, ptr_rows)) > 1
+    }
     T = labels.pages()
     lines = ['---', f'date: {today.isoformat()}', 'generated_by: secondbrain', '---', '',
              T['review_title'].format(date=today.isoformat()), '',
@@ -336,10 +348,18 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
         lines.extend([f'## {title}', ''])
         for r in rows:
             detail = f' · {r[label]}' if label else ''
-            other = (f' · {T["reviewed_other_domains"].format(domains=T["domain_sep"].join(r["reviewed_in_other_domains_today"]))}'
-                     if r.get('reviewed_in_other_domains_today') else '')
+            scope_dom = r.get('scope_domain') or (r['domain'] if r['id'] in multi_domain_ids else None)
+            scope_str = (
+                f' · {T["scope_perspective"].format(domain=membership.domain_display_name(snapshot, scope_dom))}'
+                if scope_dom and (scope_dom != r['domain'] or r['id'] in multi_domain_ids)
+                else ''
+            )
+            other = (
+                f' · {T["reviewed_other_domains"].format(domains=T["domain_sep"].join(membership.domain_display_name(snapshot, d) for d in r["reviewed_in_other_domains_today"]))}'
+                if r.get('reviewed_in_other_domains_today') else ''
+            )
             notice = f' · _{r["overlap_notice"]}_' if r.get('overlap_notice') else ''
-            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}{other}{notice}')
+            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}{scope_str}{other}{notice}')
         if not rows:
             lines.append(T['none'])
         lines.append('')

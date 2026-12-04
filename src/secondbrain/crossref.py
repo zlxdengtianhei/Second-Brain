@@ -23,8 +23,9 @@ def _clip(text: str, n: int) -> str:
 
 
 def domain_title(snapshot, domain: str) -> str:
-    """What a reader calls a domain: the title of its map."""
-    return ((snapshot.catalog.get('domains') or {}).get(domain) or {}).get('moc') or domain
+    """What a reader calls a domain: explicit title, else the title of its map, else the raw slug."""
+    from . import membership
+    return membership.domain_display_name(snapshot, domain)
 
 
 def bridged(snapshot, card) -> list[dict]:

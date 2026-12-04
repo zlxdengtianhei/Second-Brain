@@ -124,7 +124,7 @@ def test_the_review_page_ties_a_bridge_to_the_card_of_the_other_domain(tmp_path)
     [produced] = result['produced']
     back = _back_up(root)
     line = next(x for x in back.splitlines() if 'Across domains' in x)
-    assert 'also has a card in "Example Pebble Map"' in line
+    assert 'is related to' in line and 'in "Example Pebble Map"' in line
     assert f'|{read_snapshot(root).cards[produced["id"]].title}]]' in line  # a link to the card there
     assert f'where the two differ: {NOTE}' in line
 
@@ -153,8 +153,8 @@ def test_the_review_page_ties_the_narrow_card_to_the_canonical_card_of_the_first
     path.write_text(path.read_text(encoding='utf-8').replace('status: needs-review', 'status: confirmed'),
                     encoding='utf-8')
     back = _back_up(root)
-    line = next(x for x in back.splitlines() if 'the concept of "Tide order in lantern queues"' in x)
-    assert 'also has a card in "Example Attention Map"' in line
+    line = next(x for x in back.splitlines() if '"Tide order in lantern queues" is related to' in x)
+    assert 'in "Example Attention Map"' in line
     assert f'|{read_snapshot(root).cards[EXISTING].title}]]' in line  # a link to the canonical card
     assert f'where the two differ: {NOTE}' in line
 
@@ -168,5 +168,5 @@ def test_more_cross_domain_lines_than_a_pillar_lists_are_counted_not_dropped(tmp
     monkeypatch.setattr(crossref, 'bridged', many)
     section = next(x for x in _back_up(root).split('\n- **') if x.startswith('Token routing'))
     lines = [x for x in section.splitlines() if 'Across domains' in x]
-    assert len([x for x in lines if 'also has a card in' in x]) == 4
+    assert len([x for x in lines if 'is related to' in x]) == 4
     assert lines[-1].strip() == '- Across domains: 2 more not listed here; the pillar page and `sb explain` show them all'

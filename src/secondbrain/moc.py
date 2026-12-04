@@ -514,6 +514,7 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
         here_pointers.setdefault(row.get('pillar'), []).append({
             'into': row.get('into'),
             **({'path': target.path, 'title': target.title, 'domain': target.domain,
+                'domain_display': membership.domain_display_name(snapshot, target.domain),
                 'essence': _essence_line(target.body)} if target is not None else {}),
             **({'overlap_notice': notice} if notice else {})})
         if target is not None and target.domain not in domain_set:
@@ -660,8 +661,11 @@ def _render_pillar_pages_here(rel, moc_title, pname, why, pg, page_idx, total,
                 text.append(L["pointer_missing"] % ("`%s`" % row.get("into")))
                 continue
             # what the canonical card says is read from that one card at build time: nothing is stored twice
-            line = L["pointer_line"] % (_link(row["path"], row["title"]), row["domain"],
-                                        row.get("essence") or "")
+            line = L["pointer_line"] % (
+                _link(row["path"], row["title"]),
+                row.get("domain_display") or row["domain"],
+                row.get("essence") or "",
+            )
             if row.get("overlap_notice"):
                 line += L["card_sep"] + f"_{row['overlap_notice']}_"
             text.append(line)

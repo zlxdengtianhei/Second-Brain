@@ -282,3 +282,52 @@ def test_single_domain_new_today_quota_isolated_per_domain(tmp_path, monkeypatch
     # Vault-wide mixed queue keeps global new_today cap
     q_global = reviews.queue(root, t0 + timedelta(minutes=10), new_per_day=1)
     assert q_global['new_quota'] == 0
+
+
+def test_wave3_moc_pointer_domain_name_and_daily_review_page_polish(tmp_path, monkeypatch):
+    """Wave 3 Fix 4: MOC pointer readable domain name, daily review scope_domain perspective,
+    no duplicate pointer back-up lines, and accurate cross-domain plain similar_to wording."""
+    from secondbrain import config, moc
+    root = _make_vault(tmp_path, monkeypatch)
+    _mount_pointer(root, 'kc_hnsw', 'databases', '旧数据库支柱')
+
+    # Add a plain cross-domain similar_to edge between kc_hnsw (rag) and kc_quant (databases)
+    hnsw_card = vault.read_snapshot(root).cards['kc_hnsw']
+    hnsw_path = root / hnsw_card.path
+    hnsw_path.write_bytes(vault.append_list_items(
+        hnsw_card.raw, 'relations', [{'type': 'similar_to', 'target': 'kc_quant'}],
+    ))
+
+    snap = vault.read_snapshot(root)
+    ptrs = pointers.load(root)
+
+    prev_lang = config.active().card_language
+    config.use_language('zh')
+    try:
+        # 1. MOC pointer_line shows readable Chinese domain name ('RAG 图谱'), not raw slug ('rag')
+        mproj = moc.build_mocs(snap, pointers=ptrs)
+        db_pillar_md = next(v.decode('utf-8') for k, v in mproj.files.items() if '旧数据库支柱' in k)
+        assert '正本在「RAG 图谱」领域' in db_pillar_md
+        assert '正本在「rag」领域' not in db_pillar_md
+
+        # 2. Daily review page: scope_domain perspective shown on multi-domain card kc_hnsw
+        rproj = projections.review_projection(snap, date(2026, 12, 4))
+        md = next(v.decode('utf-8') for k, v in rproj.files.items() if k.endswith('.md'))
+        hnsw_lines = [line for line in md.splitlines() if 'HNSW' in line and line.startswith('- [[')]
+        assert hnsw_lines
+        assert any('［RAG 图谱视角］' in line for line in hnsw_lines)
+
+        # 3. Back-up section: pointer domain pillar ('旧数据库支柱') must NOT repeat back_up_cross_pointer for kc_hnsw!
+        backup_part = md.split('## 学完以上的卡，回到高层', 1)[1]
+        sections = backup_part.split('\n- **')
+        db_section = next(s for s in sections if s.startswith('「旧数据库支柱」'))
+        rag_section = next(s for s in sections if s.startswith('「检索索引」'))
+        assert '这里只挂指针，正本在那边' in db_section
+        assert '那边只挂指针，讲的就是这张卡' not in db_section
+        assert '那边只挂指针，讲的就是这张卡' in rag_section
+
+        # 4. Cross-domain plain similar_to uses accurate '跨领域关联' wording (never '也有一张卡，侧重不同')
+        assert '跨领域关联：' in backup_part
+        assert '侧重不同' not in backup_part
+    finally:
+        config.use_language(prev_lang)
