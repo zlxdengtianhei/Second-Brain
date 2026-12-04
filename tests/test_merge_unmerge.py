@@ -587,3 +587,74 @@ def test_unmerge_home_new_domain_returns_canonical_after_t2_old_pillar_split(tmp
     assert snap2.cards['kc_hnsw'].fm['pillar'] == '新检索架构'
     assert ptrs2 == []
     assert placement.verify_invariants(snap2, ptrs2) == []
+
+
+
+def test_unmerge_flat_pillar_clears_stale_topic_equal_to_old_pillar(tmp_path, monkeypatch):
+    """Real-vault regression: when a 3-level flat pillar records origin.topic == old_pillar
+    and T2 regroups/splits that pillar into new flat pillars, T3 unmerge must not emit a
+    stale ``topic: <old_pillar>`` line (which triggers I1_unclassified)."""
+    root = _make_vault(tmp_path, monkeypatch)
+    snap0 = read_snapshot(root)
+    # Build origin explicitly with topic == old flat pillar name (matching real ingest output)
+    meta = {
+        'id': 'kc_hnsw_db',
+        'title': 'HNSW 向量存储引擎',
+        'kind': 'mechanism',
+        'domain': 'databases',
+        'pillar': '旧数据库支柱',
+        'topic': '旧数据库支柱',
+        'tags': ['review', 'flashcards/databases'],
+        'aliases': [],
+        'sources': [{'path': '40_Sources/db_flat.md', 'sha256': 'flat1234', 'locator': 'sec 1'}],
+        'relations': [],
+        'status': 'confirmed',
+        'created': '2026-12-04',
+    }
+    fields = {
+        'essence': '验证三层平支柱拆迁后的 unmerge 不会残留旧 topic。',
+        'propositions': ['HNSW 建图依赖 M 与 efConstruction。'],
+        'intuition': None,
+        'confusions': [],
+        'flashcards': [{'q': '平支柱拆回检查什么？', 'a': '不残留旧支柱名作为 topic。'}],
+    }
+    origin = merge.build_origin_snapshot(meta, fields, [], language='zh')
+    mplan = merge.plan_merge(
+        snap0, 'kc_hnsw', origin,
+        add_props=['HNSW 建图依赖 M 与 efConstruction。'],
+        add_flashcards=[{'q': '平支柱拆回检查什么？', 'a': '不残留旧支柱名作为 topic。'}],
+        source_info={'path': '40_Sources/db_flat.md', 'sha256': 'flat1234', 'locator': 'sec 1'},
+        language='zh',
+    )
+    mres = merge.apply_merge(root, mplan, snapshot=snap0)
+
+    # T2: split flat pillar 旧数据库支柱 -> 向量压缩存储 (also flat, no topics list)
+    snap1 = read_snapshot(root)
+    db_moc = snap1.catalog['domains']['databases']['moc']
+    pplan = placement.PlacementPlan(
+        moves=(placement.Move(card_id='kc_quant', to_domain='databases', to_pillar='向量压缩存储'),),
+        pointer_moves=(placement.PointerMove(
+            domain='databases', old_pillar='旧数据库支柱', new_pillar='向量压缩存储', into='kc_hnsw',
+        ),),
+        taxonomy_overrides={
+            db_moc: {
+                'title': db_moc,
+                'narrative': '向量存储与索引。',
+                'pillars': [{'name': '向量压缩存储', 'order': 1, 'why': '拆出的新平支柱。'}],
+            },
+        },
+        pillar_map={'databases': {'旧数据库支柱': ['向量压缩存储']}},
+        reason='T2 flat pillar regroup split',
+    )
+    placement.apply(root, pplan, snapshot=snap1)
+
+    # T3: unmerge must succeed cleanly with 0 I1-I7 violations and no stale topic line
+    ures = merge.unmerge(root, mres.merge_id, apply=True)
+    assert ures.status == 'applied'
+    assert ures.origin_pillar == '向量压缩存储'
+    snap2 = read_snapshot(root)
+    ptrs2 = pointer_store.load(root)
+    restored = snap2.cards['kc_hnsw_db']
+    assert restored.fm['pillar'] == '向量压缩存储'
+    assert 'topic:' not in restored.raw.decode('utf-8').split('\n---\n', 1)[0]
+    assert placement.verify_invariants(snap2, ptrs2, root=root) == []

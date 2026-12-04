@@ -1781,7 +1781,13 @@ def plan_unmerge(
         ],
     }
 
-    stored_topic = levels.stored_topic(resolved_pillar, meta.get('topic'))
+    resolved_pillar_rec = current_pillars[resolved_pillar]
+    if levels.is_flat(resolved_pillar_rec):
+        stored_topic = None
+    else:
+        valid_topics = list(resolved_pillar_rec.get('topics') or ())
+        orig_top = meta.get('topic')
+        stored_topic = orig_top if orig_top in valid_topics else (valid_topics[0] if valid_topics else None)
     tags = [t for t in (meta.get('tags') or []) if not str(t).startswith('flashcards/')]
     tags.append(f'flashcards/{origin_domain}')
 
