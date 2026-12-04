@@ -50,7 +50,7 @@ def test_every_raise_a_registered_check_can_reach_is_an_answer_error_or_a_listed
     _, seen = reachable()
     assert len(seen) > 100  # the graph reaches through the pipelines, not only the entry functions
     found = raises()
-    assert len(found) >= 150
+    assert len(found) >= 120
     stray = [f'{m}.{fn}:{line} {cls.__name__}' for m, fn, line, cls, _ in found
              if not issubclass(cls, AnswerError) and not listed(m, fn)]
     assert stray == []
@@ -88,11 +88,11 @@ def test_a_taxonomy_with_a_pillar_named_twice_is_the_answers_error(tmp_path):
 def test_a_check_whose_own_input_lacks_a_field_is_the_programs_fault(tmp_path):
     """The candidate the program made for a judgement again lacks its card: the answer is not to blame."""
     root, job_id, _ = lantern_job(tmp_path)
-    slot = 'xr1-lantern-queue'
-    jobs.put_program_candidate(root, job_id, slot, {'not_card': {'slug': 'lantern-queue'}})
+    slot = 'xr1'
+    jobs.put_program_candidate(root, job_id, slot, {'not_items': []})
     run = jobs.start_run(root, job_id, role='reviewer', step='review', executor='host', model_requested='m',
                          chunk=slot)
-    answer = {'slug': 'lantern-queue', 'overlap': 'none', 'with': [], 'reason': 'a concrete reason'}
+    answer = {'items': [{'slug': 'lantern-queue', 'overlap': 'distinct', 'with': [], 'reason': 'a concrete reason'}]}
     try:
         Service(root).submit(job_id, answer, role='reviewer', run_id=run['run_id'])
     except jobs.Refused as refused:

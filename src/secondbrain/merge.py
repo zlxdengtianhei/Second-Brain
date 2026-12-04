@@ -47,6 +47,7 @@ from . import placement
 from . import pointers as pointer_store
 from .store import Change, digest, read_bytes
 from .vault import (
+    DELETE,
     Card,
     Snapshot,
     append_list_items,
@@ -285,7 +286,7 @@ def append_ledger_change(root: Path, rows: Sequence[dict]) -> Change:
     """Build a :class:`Change` appending ``rows`` to ``merge_ledger.jsonl`` without mutating old lines."""
     rel = layouts.of(root).merge_ledger
     before = read_bytes(root, rel)
-    extra = ''.join(json.dumps(r, ensure_ascii=False, sort_keys=True) + '\n' for r in rows).encode('utf-8')
+    extra = ''.join(json.dumps(r, ensure_ascii=False, sort_keys=True, default=str) + '\n' for r in rows).encode('utf-8')
     after = (before or b'') + extra
     return Change(rel, None if before is None else digest(before), after)
 
@@ -363,6 +364,10 @@ def build_origin_snapshot(
     if render_bytes is None:
         render_bytes = cardfmt.render_card(meta_dict, fields_dict, rel_objs, language=language, diagram=diagram)
 
+    created_val = meta_dict.get('created')
+    if hasattr(created_val, 'isoformat'):
+        created_val = created_val.isoformat()
+
     return {
         'id': str(meta_dict.get('id') or ''),
         'title': str(meta_dict.get('title') or ''),
@@ -374,7 +379,7 @@ def build_origin_snapshot(
         'tags': list(meta_dict.get('tags') or []),
         'aliases': list(meta_dict.get('aliases') or []),
         'sources': copy.deepcopy(list(meta_dict.get('sources') or [])),
-        'created': meta_dict.get('created'),
+        'created': created_val,
         'fields': fields_dict,
         'relations': norm_rels,
         'relation_titles': rel_titles,
@@ -557,11 +562,15 @@ def _apply_card_ops(
 
     # 4. add_source (tagged with merge_id so unmerge removes only this merge's source entry)
     if add_source is not None:
+        had_sources_key = 'sources' in fm
         src_entry = dict(add_source)
         src_entry['merge_id'] = merge_id
         out = append_list_items(out, 'sources', [src_entry])
+        if not had_sources_key:
+            ops.append({'op': 'add_source', 'merge_id': merge_id, 'created_key': True})
 
     # 5. add_relations
+    had_relations_key = 'relations' in fm
     existing_rel_keys = {
         (r.get('type'), r.get('target'))
         for r in (fm.get('relations') or [])
@@ -611,6 +620,8 @@ def _apply_card_ops(
         for idx_r, r in enumerate(fresh_rels):
             op_r: dict = {'op': 'add_relation', 'relation': r}
             if idx_r == 0:
+                if not had_relations_key:
+                    op_r['created_key'] = True
                 if not had_related_section:
                     op_r['created_section'] = True
                 elif was_none_placeholder:
@@ -707,6 +718,8 @@ def _invert_card_ops(
     conflicts: list[dict] = []
     removed_rels: list[tuple[str, str]] = []
     created_fc_section = False
+    created_sources_key = False
+    created_relations_key = False
 
     def _matches(current: str, recorded: str) -> bool:
         if current == recorded:
@@ -773,7 +786,13 @@ def _invert_card_ops(
             else:
                 conflicts.append({'op': 'add_question', 'line': line_txt, 'detail': 'added question was modified or removed'})
 
+        elif kind == 'add_source':
+            if op.get('created_key'):
+                created_sources_key = True
+
         elif kind == 'add_relation':
+            if op.get('created_key'):
+                created_relations_key = True
             rel = op.get('relation') or {}
             rtype, rtarget = rel.get('type'), rel.get('target')
             if isinstance(rtype, str) and isinstance(rtarget, str):
@@ -822,7 +841,7 @@ def _invert_card_ops(
     if isinstance(sources, list):
         filtered_sources = [s for s in sources if not (isinstance(s, Mapping) and s.get('merge_id') == merge_id)]
         if filtered_sources != sources:
-            fm_updates['sources'] = filtered_sources
+            fm_updates['sources'] = DELETE if (not filtered_sources and created_sources_key) else filtered_sources
     if removed_rels and isinstance(fm.get('relations'), list):
         rem_set = set(removed_rels)
         filtered_rels = [
@@ -830,7 +849,7 @@ def _invert_card_ops(
             if not (isinstance(r, Mapping) and (r.get('type'), r.get('target')) in rem_set)
         ]
         if filtered_rels != fm['relations']:
-            fm_updates['relations'] = filtered_rels
+            fm_updates['relations'] = DELETE if (not filtered_rels and created_relations_key) else filtered_rels
     if fm_updates:
         out = patch_frontmatter(out, fm_updates)
 

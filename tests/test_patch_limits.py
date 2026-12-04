@@ -50,13 +50,16 @@ def card_with(props: int, flashcards: int):
     return SimpleNamespace(body=f'## 本质\nx\n\n## 命题\n{lines}\n\n## 相关\n暂无。\n\n## 复习卡\n{qa}\n')
 
 
-@pytest.mark.parametrize('props, flashcards, add_props, add_flashcards, fits', [
-    (10, 2, 2, 0, True), (10, 2, 3, 0, False),     # 12 propositions at most
-    (2, 7, 0, 1, True), (2, 7, 0, 2, False),       # 8 review cards at most
+@pytest.mark.parametrize('props, flashcards, add_props, add_flashcards', [
+    (10, 2, 2, 0),
+    (10, 2, 5, 0),     # >12 propositions merges without refusal (digest handles splitting later)
+    (2, 7, 0, 1),
+    (2, 7, 0, 6),      # >8 review cards merges without refusal (review cards are decoupled)
 ])
-def test_a_patch_past_twelve_propositions_or_eight_review_cards_does_not_fit(props, flashcards, add_props,
-                                                                             add_flashcards, fits):
+def test_patches_have_no_hard_twelve_proposition_or_eight_review_card_cap(props, flashcards, add_props,
+                                                                          add_flashcards):
     patch = {'propositions': [f'New proposition {i}.' for i in range(add_props)],
              'flashcards': [{'q': f'New question {i}?', 'a': 'A.'} for i in range(add_flashcards)]}
-    problem, _, _ = ingest._patch_fits(card_with(props, flashcards), patch)
-    assert (problem is None) is fits and (fits or problem == 'too_large')
+    problem, add, add_f = ingest._patch_fits(card_with(props, flashcards), patch)
+    assert problem is None
+    assert len(add) == add_props and len(add_f) == add_flashcards

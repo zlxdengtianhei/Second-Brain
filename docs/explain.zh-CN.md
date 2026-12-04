@@ -28,17 +28,16 @@ sb recover <job> --rollback           # every byte back
 sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply
 ```
 
-程序先冻结证据：领域的问题和各支柱，这个支柱的 `why`，它的卡按提议分成的组（标题与本质一句），以及每组的关系有多少留在组内、连到别的组、别的支柱、别的领域。`sb explain` 的写作者回答 `keep`（不拆）、`split_pillars`（把这些组归进同领域的几个新支柱，各有名字和它回答什么）或 `new_domain`（一部分组拆成新领域，附它的问题），并引用证据说明理由；程序核答案（每组只进一个支柱，名字不和别的支柱、领域重），`sb explain` 的复核者对着证据判。不拆任何东西：建议存在这个 job 里，`sb status` 在这个支柱的 `topics.oversize` 一项里显示它（`advice`），直到这个支柱的卡或关系变了；没问过时那一项给出命令（`advise`）。库往宽长（支柱拆成支柱、一部分拆成新领域），始终三层。
+程序先冻结证据：领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题与本质），以及 Louvain 提示分组。`sb regroup` 产出 `keep`、`split_pillars` 或 `new_domain`，经复核后直接通过 `placement` 单事务落地。库往宽长（支柱拆成支柱、一部分拆成新领域），始终三层。
 
-### 照建议拆：`sb repillar`
+### 手动挪卡：`sb repillar`
 
-`sb repillar` 把卡改放到同一领域的另一个支柱下。它照复核过的 `split_pillars` 建议拆，也可以挪用户点名的卡：
+`sb repillar` 把卡改放到同一领域的另一个支柱下，支持 `--ids` 点名或 `--plan` JSON 计划：
 
 ```sh
-sb repillar --advice <job>                                   # plan: the advice's groups into its new pillars
-sb repillar --advice <job> --apply                           # one recoverable transaction
 sb repillar --ids <id> <id> --to <pillar> [--why "<text>"]   # by hand; a new pillar needs --why
 sb repillar --plan <file.json>                               # {"pillars": [{"name", "why", "ids"}]}
+sb repillar --plan <file.json> --apply                       # one recoverable transaction
 sb recover <job> --rollback                                  # every byte back
 ```
 

@@ -78,10 +78,9 @@ def parser():
                              'preview unless --apply')
     flatten.add_argument('--domain', required=True); flatten.add_argument('--apply', action='store_true')
     flatten.add_argument('--job')
-    repillar = sub.add_parser('repillar', help='File cards under another pillar of their domain (split a large '
-                              'pillar as `sb advise` advised, or move cards by hand); preview unless --apply')
+    repillar = sub.add_parser('repillar', help='File cards under another pillar of their domain '
+                              '(move cards by hand or apply a JSON plan); preview unless --apply')
     which = repillar.add_mutually_exclusive_group(required=True)
-    which.add_argument('--advice', metavar='JOB', help='An advice job (sb advise) whose reviewed decision is split_pillars')
     which.add_argument('--ids', nargs='+', help='Card ids to move (with --to)')
     which.add_argument('--plan', type=Path, help='A JSON file {"pillars": [{"name", "why", "ids"}]}')
     repillar.add_argument('--to', help='The pillar the --ids cards go to (a new one needs --why)')
@@ -185,6 +184,24 @@ def parser():
                            help='Keep post-merge edits on conflicted lines instead of aborting (exit 3)')
     unmerge_p.add_argument('--reason', default='', help='Reason recorded on the unmerged tombstone row')
     unmerge_p.add_argument('--job', help='Optional explicit job id for the transaction')
+    digest_p = sub.add_parser('digest', help='Batch card digestion: scan oversize/merged cards, split with split_from, or unmerge')
+    digest_p.add_argument('--scan', action='store_true', help='Scan oversize and actively merged cards per pillar')
+    digest_p.add_argument('--domain', help='Filter scan to this domain')
+    digest_p.add_argument('--pillar', help='Filter scan to this pillar')
+    digest_p.add_argument('--threshold', type=int, help='Proposition signal threshold (default 12)')
+    digest_p.add_argument('--split-from', help='Card id to split sibling cards from (with --plan)')
+    digest_p.add_argument('--plan', type=Path, help='JSON plan for --split-from: {"new_cards": [...], "keep_propositions"?: [...]}')
+    digest_p.add_argument('--unmerge', metavar='MERGE_ID', help='Reverse a suspect merge_id via merge.unmerge')
+    digest_p.add_argument('--force-keep', action='store_true', help='Pass --force-keep when using --unmerge')
+    digest_p.add_argument('--reason', default='', help='Reason recorded in ledger')
+    digest_p.add_argument('--apply', action='store_true', help='Commit changes atomically; preview otherwise')
+    digest_p.add_argument('--job', help='Optional explicit job id')
+    rehome_p = sub.add_parser('rehome', help='Batch cross-domain home re-evaluation with evidence cooldown')
+    rehome_p.add_argument('--scan', action='store_true', help='Scan pointers & bilingual candidates for --domains A B')
+    rehome_p.add_argument('--domains', nargs=2, metavar=('DOMAIN_A', 'DOMAIN_B'), help='Domain pair to scan')
+    rehome_p.add_argument('--plan', type=Path, help='JSON plan: [{"card_id", "to_domain", "to_pillar", "evidence", "reason"}]')
+    rehome_p.add_argument('--apply', action='store_true', help='Commit approved moves atomically; preview otherwise')
+    rehome_p.add_argument('--job', help='Optional explicit job id')
     export = sub.add_parser('export', help="Write one map's cards up as an article (Markdown, optional HTML)")
     scope = export.add_mutually_exclusive_group()
     scope.add_argument('--domain', help='The map (MOC) of this domain')
@@ -653,6 +670,10 @@ def main(argv=None):
             result = _regroup(args, root)
         elif cmd == 'unmerge':
             result = _unmerge(args, root)
+        elif cmd == 'digest':
+            result = _digest(args, root)
+        elif cmd == 'rehome':
+            result = _rehome(args, root)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return 0
     except ExecutorFailure as exc:
@@ -691,14 +712,45 @@ def _unmerge(args, root: Path) -> dict:
     return asdict(res)
 
 
+def _digest(args, root: Path) -> dict:
+    from . import card_digest
+    from .vault import read_snapshot
+    if args.unmerge:
+        return card_digest.apply_unmerge(
+            root, args.unmerge, apply=args.apply, force_keep=args.force_keep, reason=args.reason,
+        )
+    if args.split_from:
+        if not args.plan:
+            raise ValueError('--split-from requires --plan <file.json>')
+        data = json.loads(args.plan.read_text(encoding='utf-8'))
+        new_cards = data.get('new_cards') if isinstance(data, dict) else data
+        keep_props = data.get('keep_propositions') if isinstance(data, dict) else None
+        return card_digest.apply_split(
+            root, args.split_from, new_cards, keep_propositions=keep_props,
+            job_id=args.job, reason=args.reason, apply=args.apply,
+        )
+    return card_digest.scan(
+        read_snapshot(root),
+        threshold=args.threshold if args.threshold is not None else card_digest.PROPOSITION_SIGNAL,
+        domain=args.domain, pillar=args.pillar,
+    )
+
+
+def _rehome(args, root: Path) -> dict:
+    from . import rehome
+    from .vault import read_snapshot
+    if args.plan:
+        data = json.loads(args.plan.read_text(encoding='utf-8'))
+        items = data.get('moves') if isinstance(data, dict) else data
+        return rehome.apply_rehome(root, items, job_id=args.job, apply=args.apply)
+    if not args.domains:
+        raise ValueError('rehome needs --scan --domains A B or --plan <file.json>')
+    return rehome.scan_domain_pair(read_snapshot(root), args.domains[0], args.domains[1])
+
+
 def _repillar(args, root: Path) -> dict:
     from . import repillar
-    from .vault import read_snapshot
-    if args.advice:
-        if args.to or args.why:
-            raise ValueError('--to and --why go with --ids; the advice names its pillars')
-        spec = repillar.spec_from_advice(root, read_snapshot(root), args.advice)
-    elif args.ids:
+    if args.ids:
         spec = repillar.spec_from_ids(args.ids, args.to, args.why, args.domain)
     else:
         if args.to or args.why:

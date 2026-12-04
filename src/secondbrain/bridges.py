@@ -62,42 +62,44 @@ def choose(open_from, open_into, inverse=None) -> str | None:
     return None
 
 
-def settle(side: str, level, into, here, there, open_types=None, inverse=None) -> dict:
-    """What becomes of a card judged ``level`` against ``into``: the one rule for a repeat, with its bridge.
+def settle(side: str, level, into, here, there, open_types=None, inverse=None, *, home: str | None = None) -> dict:
+    """What becomes of a card judged ``level`` against ``into`` under the single-canonical + pointer architecture.
 
     ``side`` is where the level was judged: ``'existing'`` (the chunk reviewer, against the vault's cards) or
     ``'source'`` (the merge check, against the other cards of the source). ``level`` is one of
-    :data:`secondbrain.overlap.LEVELS`, or None for a card of the patch set whose level the caller has already
-    settled (it is a repeat, whatever the level is called). ``here`` and ``there`` are the domains of the card and
-    of ``into``; ``open_types(domain)`` gives the relation types a domain lets its cards hold, and ``inverse`` the
-    catalog's pairs of inverse types. Both are asked only when a bridge is to be written.
+    :data:`secondbrain.overlap.LEVELS`. ``here`` and ``there`` are the domains of the incoming card and of ``into``.
+    ``home``, when supplied by the model, selects which of ``here`` or ``there`` is the more relevant canonical home
+    domain (defaults to ``there`` when omitted).
 
-    Returns ``{'how', 'type', 'reason'}``. ``how`` is
+    Returns ``{'how', 'type', 'home', 'reason'}``. ``how`` is:
 
-    - ``'distinct'``: the level's own outcome, the card stands on its own;
-    - ``'merge'``: it goes into ``into`` (a patch, a carry, or nothing to carry), as the level says;
-    - ``'drop'``: it is not written at all (``same`` against the vault, in the same domain);
-    - ``'point'``: one concept in two domains -- no second card is written; the second domain's pillar page gets a
-      pointer to ``into``, the one card that holds the description;
-    - ``'apart'``: two domains say different things about it -- both keep a narrow card of their own and a bridge
-      of ``type`` joins them (None when the catalog opens no type to both), ``reason`` says why.
+    - ``'distinct'``: the card stands on its own;
+    - ``'merge'``: same-domain merge into ``into``;
+    - ``'drop'``: same-domain ``same`` against the vault (not written);
+    - ``'point'``: cross-domain ``same`` — one canonical card stands in ``home`` and the other domain's pillar holds
+      a pointer to it;
+    - ``'merge_pointer'``: cross-domain ``extends`` — merge extra points and review cards into the canonical card
+      (relocating canonical to ``home`` atomically when ``home == here``) and mount a pointer in the other domain's
+      pillar. No narrow cross-domain card is ever written.
     """
     if level == 'distinct':
-        return {'how': 'distinct', 'type': None, 'reason': None}
+        return {'how': 'distinct', 'type': None, 'home': here, 'reason': None}
     if into and here is not None and there is not None and here != there:
+        chosen_home = home if home in (here, there) else there
         if level == 'same':
-            return {'how': 'point', 'type': None,
-                    'reason': (f'{into} stands in domain {there!r} and this card in {here!r}: it is the same concept, '
-                               'so this domain gets a pointer to that card and no second description')}
-        kind = choose(open_types(here) or (), open_types(there) or (), inverse) if open_types else None
-        return {'how': 'apart', 'type': kind,
-                'reason': (f'{into} stands in domain {there!r} and this card in {here!r}: one concept in two domains '
-                           'keeps a narrow card in each, joined by a bridge' +
-                           (f' ({kind})' if kind else
-                            ' -- the catalog opens no bridge type to both domains, so no bridge was written'))}
+            return {
+                'how': 'point', 'type': None, 'home': chosen_home,
+                'reason': (f'{into} stands in domain {there!r} and this card in {here!r}: same concept across '
+                           f'domains — canonical lives in {chosen_home!r} and the other domain holds a pointer'),
+            }
+        return {
+            'how': 'merge_pointer', 'type': None, 'home': chosen_home,
+            'reason': (f'{into} stands in domain {there!r} and this card in {here!r}: cross-domain extends merges '
+                       f'into one canonical card in {chosen_home!r} and mounts a pointer in the other domain'),
+        }
     if side == 'existing' and level == 'same':
-        return {'how': 'drop', 'type': None, 'reason': None}
-    return {'how': 'merge', 'type': None, 'reason': None}
+        return {'how': 'drop', 'type': None, 'home': there, 'reason': None}
+    return {'how': 'merge', 'type': None, 'home': there, 'reason': None}
 
 
 def crossing(relations, domain_of, own_domain) -> list[dict]:
@@ -242,20 +244,13 @@ def _all_candidates(cards) -> list[dict]:
     return candidate_pairs(cards, limit=10 ** 6)
 
 
-def keep_apart(rows: dict, domain_of, open_types, inverse=None) -> tuple[dict, list[dict]]:
-    """Levels of the merge check with every merge across two domains turned into its rule's result, and the bridges.
+def settle_cross_domain(rows: dict, domain_of, open_types=None, inverse=None) -> tuple[dict, list[dict]]:
+    """Resolve cross-domain merge-check rows under Scheme 2 (single canonical card + pointer).
 
-    ``rows`` maps a card's slug to its level against the other cards of the source (``overlap.source``: ``overlap``
-    and ``with``). ``domain_of`` maps a slug to the domain its card stands in, ``open_types`` a domain to the
-    relation types it lets its cards hold, ``inverse`` the catalog's inverse types. A card judged ``same`` or
-    ``extends`` as a card of *another* domain is not merged: :func:`settle` decides whether it becomes a pointer
-    (``same``: no second card, the pillar page of its domain points at the card in ``with``) or a narrow card of
-    its own joined by a bridge of the strongest type both domains accept (``extends``).
-
-    Returns ``(rows, found)``: the rows with those levels rewritten to ``distinct`` (a ``pointed`` or ``bridges``
-    list names the card it keeps beside, and ``reason`` says why), and ``[{'slug', 'into', 'how', 'domains',
-    'type', 'reason'}]``. A pair with no bridge type open to both domains is still kept apart; its ``type`` is
-    None, and the reason says what the catalog is missing.
+    - Cross-domain ``same``: rewrites row to ``pointed`` (no second card; pointer in the non-home domain);
+    - Cross-domain ``extends``: keeps the merge (``overlap: 'extends'``) and records a ``merge_pointer``
+      entry with the chosen ``home`` domain so the write step merges into the canonical card and mounts a
+      pointer in the other domain.
     """
     out, found = dict(rows), []
     for slug, row in rows.items():
@@ -264,17 +259,16 @@ def keep_apart(rows: dict, domain_of, open_types, inverse=None) -> tuple[dict, l
         if level == 'distinct' or not into:
             continue
         here, there = domain_of(slug), domain_of(into)
-        settled = settle('source', level, into, here, there, open_types, inverse)
+        settled = settle('source', level, into, here, there, open_types, inverse, home=row.get('home'))
         if settled['how'] == 'point':
             out[slug] = {'overlap': 'distinct', 'with': [], 'pointed': into, 'kept_from': level,
-                         'reason': settled['reason']}
-            found.append({'slug': slug, 'into': into, 'how': 'point', 'domains': [here, there], 'type': None,
-                          'reason': settled['reason']})
-        elif settled['how'] == 'apart':
-            out[slug] = {'overlap': 'distinct', 'with': [], 'bridges': [into], 'kept_from': level,
-                         'reason': settled['reason']}
-            found.append({'slug': slug, 'into': into, 'how': 'apart', 'domains': [here, there],
-                          'type': settled['type'], 'reason': settled['reason']})
+                         'home': settled['home'], 'reason': settled['reason']}
+            found.append({'slug': slug, 'into': into, 'how': 'point', 'domains': [here, there],
+                          'home': settled['home'], 'type': None, 'reason': settled['reason']})
+        elif settled['how'] == 'merge_pointer':
+            out[slug] = {**row, 'home': settled['home'], 'cross_domain_merge': True}
+            found.append({'slug': slug, 'into': into, 'how': 'merge_pointer', 'domains': [here, there],
+                          'home': settled['home'], 'type': None, 'reason': settled['reason']})
     return out, found
 
 
@@ -355,9 +349,9 @@ def retype_unjudged(relations, domain: str, domain_of, judged=()) -> tuple[list,
     """Strong bridges no judge gave, written as the weak type: ``(relations, [{'target', 'was', 'now'}])``.
 
     ``relations`` are a new card's, ``domain`` its domain, ``domain_of`` maps a card id or slug to its domain, and
-    ``judged`` names the targets the rule (:func:`settle`, ``apart``) joined to this card. A strong type toward any
-    other card of another domain says "one concept" without a judge having said so: it is written as
-    :data:`WEAK`. A strong type inside one domain is left as it is (it is not a bridge).
+    ``judged`` names any targets explicitly cleared by a judge. A strong type toward any other card of another domain
+    says "one concept" without a judge having said so: it is written as :data:`WEAK`. A strong type inside one domain
+    is left as it is (it is not a bridge).
     """
     out, changed = [], []
     judged = set(judged or ())

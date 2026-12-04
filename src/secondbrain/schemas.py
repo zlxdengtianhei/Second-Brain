@@ -118,7 +118,8 @@ REVIEW_CARDS = {
             'properties': {'slug': _STR, 'question': _NSTR, 'decision': _DECISION, 'suggested_domain': _NSTR,
                            'reason': _STR,
                            'overlap': {'type': ['string', 'null'], 'enum': [*_LEVELS, None]},
-                           'with': {'type': ['array', 'null'], 'items': _STR}, 'conflicts': _CONFLICTS,
+                           'with': {'type': ['array', 'null'], 'items': _STR},
+                           'home': _NSTR, 'home_reason': _NSTR, 'conflicts': _CONFLICTS,
                            'amend': AMEND, 'notes': review_notes.CARD_NOTES,
                            # the answers to the program's questions on the card (pipelines.cardlint)
                            'answers': {'type': ['array', 'null'], 'items': {

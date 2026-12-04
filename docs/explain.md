@@ -37,26 +37,19 @@ Whether it should split, and how, depends on what the cards say. `sb regroup` ru
 sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply
 ```
 
-The program freezes the evidence: the domain's question and pillars, the pillar's `why`, its cards in the groups of
-the proposal (title and essence), and for each group how many of its links stay inside, go to the other groups, to
-other pillars and to other domains. The writer of `sb explain` answers `keep`, `split_pillars` (the groups put into
-a few new pillars of the domain, each with a name and what it answers) or `new_domain` (some groups leave for a new
-domain, with its question), with an argument citing the evidence; the program checks the answer (every group in one
-pillar, no name taken by another pillar or domain), and the reviewer of `sb explain` judges it against the evidence.
-Nothing is split: the advice is kept with the job, and `sb status` shows it in the pillar's `topics.oversize` entry
-(`advice`) until the pillar's cards or links change; before that the entry names the command (`advise`). The vault
-grows sideways (pillars into pillars, a part into a new domain) and keeps three levels.
+The program freezes the evidence: the domain's question and pillars, the pillar's `why`, all member cards (home cards
+plus cross-domain pointers, title and essence), and Louvain hint groups. `sb regroup` produces `keep`, `split_pillars`,
+or `new_domain`, validates and reviews it, and applies it atomically via `placement`. The vault grows sideways (pillars
+into pillars, a part into a new domain) and keeps three levels.
 
-### Carrying out a split: `sb repillar`
+### Carrying out a manual split: `sb repillar`
 
-`sb repillar` files cards under another pillar of their own domain. It carries out a reviewed `split_pillars` advice,
-or moves cards the owner names:
+`sb repillar` files cards under another pillar of their own domain from explicit `--ids` or a JSON `--plan`:
 
 ```sh
-sb repillar --advice <job>                                   # plan: the advice's groups into its new pillars
-sb repillar --advice <job> --apply                           # one recoverable transaction
 sb repillar --ids <id> <id> --to <pillar> [--why "<text>"]   # by hand; a new pillar needs --why
 sb repillar --plan <file.json>                               # {"pillars": [{"name", "why", "ids"}]}
+sb repillar --plan <file.json> --apply                       # one recoverable transaction
 sb recover <job> --rollback                                  # every byte back
 ```
 

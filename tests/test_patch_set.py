@@ -12,7 +12,7 @@ from secondbrain import cards as cardfmt
 from secondbrain import decisions, inbox, jobs
 from secondbrain import layout as layouts
 from secondbrain.executors import FakeExecutor
-from secondbrain.pipelines import ingest, source_check, split
+from secondbrain.pipelines import ingest, source_check
 from secondbrain.pipelines.ingest import content_digest
 from secondbrain.vault import parse_note, read_snapshot
 from tests.helpers import EXISTING
@@ -36,8 +36,8 @@ def sb_existing(root, n_props=2, n_flashcards=2):
     return path.read_bytes()
 
 
-def reviewer(checks=None, *, check=None, rejudge=None, split_review=None, levels=LEVELS):
-    """The chunk reviewer of the two-chunk source; the merge check, a dispute's judgement again and a split review
+def reviewer(checks=None, *, check=None, rejudge=None, levels=LEVELS):
+    """The chunk reviewer of the two-chunk source; the merge check and batch dispute rejudge
     answered by the given functions."""
     def respond(task):
         if source_check.is_slot(task.chunk):
@@ -45,15 +45,16 @@ def reviewer(checks=None, *, check=None, rejudge=None, split_review=None, levels
                 checks.append(task)
             return (check or keep_all)(task.packet)
         if task.chunk.startswith('xr'):
-            card = task.packet['card']
-            return (rejudge or (lambda p: {'slug': card['slug'], 'overlap': 'distinct', 'with': [],
-                                           'reason': 'it answers its own question'}))(task.packet)
-        if split.is_slot(task.chunk.split('.')[0]):
-            answer = (split_review or (lambda p: {'decision': 'accept', 'restates': False, 'reason': 'faithful'}))(
-                task.packet)
-            props = task.packet['card'].get('propositions') or []
-            return {'matches': [{'proposition': f'P{i}', 'existing': None} for i in range(1, len(props) + 1)],
-                    **answer}
+            if rejudge is not None:
+                out = rejudge(task.packet)
+                if isinstance(out, dict) and 'items' in out:
+                    return out
+                return {'items': [out]}
+            return {'items': [
+                {'slug': item['card']['slug'], 'overlap': 'distinct', 'with': [],
+                 'reason': 'it answers its own question'}
+                for item in task.packet['items']
+            ]}
         cand, asked = task.packet['candidate'], task.packet.get('program_questions') or {}
         # each question the program asks on a card is answered no: the card stays as the test made it
         return {'cards': [{'slug': c['slug'], 'decision': 'accept', 'reason': 'ok',
@@ -75,14 +76,8 @@ SPLIT_CARD = {'slug': 'lantern-skip-ahead', 'title': 'Skipping ahead in a lanter
               'relations': [{'type': 'part_of', 'target': EXISTING, 'note': 'one case of routing readers'}]}
 
 
-def producer(split_answer=None, seen=None):
-    def respond(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            if seen is not None:
-                seen.append(task)
-            return split_answer(task) if split_answer else {'card': SPLIT_CARD}
-        return two_chunk_producer(task)
-    return with_diagrams(respond)
+def producer():
+    return with_diagrams(two_chunk_producer)
 
 
 def run(root, job_id, review, produce=None):
@@ -278,10 +273,13 @@ def test_a_card_still_disputed_after_the_last_round_stays_pending(tmp_path):
 
 
 def test_a_judgement_again_must_name_existing_cards():
-    frozen = {'card': {'slug': 'lantern-queue'}}
+    frozen = {'items': [{'card': {'slug': 'lantern-queue'}}]}
     with pytest.raises(ingest.IngestError, match='may name only existing'):
-        ingest._validate_rejudge(frozen, {'slug': 'lantern-queue', 'overlap': 'extends', 'with': ['arrival-order'],
-                                          'reason': 'r'}, {EXISTING})
+        ingest._validate_rejudge(
+            frozen,
+            {'items': [{'slug': 'lantern-queue', 'overlap': 'extends', 'with': ['arrival-order'], 'reason': 'r'}]},
+            {EXISTING},
+        )
 
 
 # --- a merge-check card that repeats a card of the patch set ----------------------------------------------------------
@@ -305,45 +303,32 @@ def test_a_source_card_the_same_as_a_patch_set_card_goes_with_it_into_the_existi
     assert cardfmt.propositions_of(card_of(root, EXISTING).body)[-1] == ARRIVAL['propositions'][0] != added
 
 
-# --- split slots -------------------------------------------------------------------------------------------------------
-def test_an_existing_card_that_would_grow_past_twelve_propositions_is_left_and_a_narrower_card_written(tmp_path):
-    root, job_id, before = job(tmp_path, n_props=11)
-    seen = []
-    done = run(root, job_id, reviewer(), producer(seen=seen))
+# --- unlimited merge (no ingest split slots; card digestion runs offline via sb digest) -------------------------------
+def test_an_existing_card_past_twelve_propositions_still_merges_without_ingest_split(tmp_path):
+    root, job_id, _ = job(tmp_path, n_props=11)
+    done = run(root, job_id, reviewer())
     assert done['status'] == 'applied', done.get('pending')
-    [task] = seen
-    assert task.chunk == 'sp01' and task.packet['existing_card']['id'] == EXISTING
-    assert unchanged(root, before)
-    [made] = done['split']
-    assert made['from'] == 'lantern-queue' and made['of'] == EXISTING and made['slot'] == 'sp01'
-    card = card_of(root, made['id'])
-    assert card.title == SPLIT_CARD['title'] and {'type': 'part_of', 'target': EXISTING} == {
-        k: v for k, v in card.fm['relations'][0].items() if k in ('type', 'target')}
-    record = done['decision_record']
-    assert decisions.current(record, 'overlap.split', 'lantern-queue')['data'] == {
-        'overlap': 'distinct', 'with': [EXISTING], 'card': SPLIT_CARD['slug']}
-    assert decisions.current(record, 'split.verdict', 'lantern-queue')['role'] == 'split_reviewer'
+    assert done['patch_set'] == {'lantern-queue': 'patched'}
+    props = cardfmt.propositions_of(card_of(root, EXISTING).body)
+    assert len(props) == 13
+    assert props[-2:] == LANTERN['propositions']
 
 
-def test_h7_a_patch_cut_down_to_the_limit_is_sent_back_and_the_program_splits_what_does_not_fit(tmp_path):
-    """H7 (on f5b3024): the merge check cut a patch so the existing card ended at exactly 12 propositions, leaving
-    out a new one, and the card was patched without a split. Now that answer is sent back (carry completeness,
-    design section 4.1), and the whole patch, 13 propositions, goes to a split slot."""
-    root, job_id, before = job(tmp_path, n_props=11)
-    checks, seen = [], []
+def test_h7_a_patch_that_drops_a_proposition_is_sent_back_then_full_patch_merges(tmp_path):
+    """Carry completeness: a patch that drops a proposition is still refused; once complete, all 13 propositions merge."""
+    root, job_id, _ = job(tmp_path, n_props=11)
+    checks = []
 
     def check(packet):
-        if len(checks) == 1:  # the cut answer: only what still fits under 12
-            return keep_all(packet, _patches={EXISTING: {'propositions': [LANTERN['propositions'][1]],
-                                                         'flashcards': LANTERN['flashcards']}})
+        if len(checks) == 1:
+            return keep_all(packet, _patches={EXISTING: {'propositions': [LANTERN['propositions'][1]]}})
         return keep_all(packet)
-    done = run(root, job_id, reviewer(checks, check=check), producer(seen=seen))
+    done = run(root, job_id, reviewer(checks, check=check))
     assert done['status'] == 'applied', done.get('pending')
     error = jobs.load(root, job_id)['chunks']['xc01']['last_validation_error']
-    assert f"leaves out {LANTERN['propositions'][0]!r}" in error and 'program splits' in error
-    assert len(checks) == 2 and [t.chunk for t in seen] == ['sp01']
-    assert unchanged(root, before) and done['split'][0]['from'] == 'lantern-queue'
-    assert len(cardfmt.propositions_of(card_of(root, EXISTING).body)) == 11
+    assert f"leaves out {LANTERN['propositions'][0]!r}" in error
+    assert len(checks) == 2
+    assert len(cardfmt.propositions_of(card_of(root, EXISTING).body)) == 13
 
 
 def test_a_proposition_the_existing_card_already_says_is_named_not_carried(tmp_path):
@@ -351,7 +336,7 @@ def test_a_proposition_the_existing_card_already_says_is_named_not_carried(tmp_p
     checks = []
     run(root, job_id, reviewer(checks, check=lambda p: {**keep_all(p), 'patches': [], 'disputes': []}))
     frozen = checks[0].packet
-    said = {'target': EXISTING, 'propositions': [LANTERN['propositions'][1]], 'flashcards': LANTERN['flashcards']}
+    said = {'target': EXISTING, 'propositions': [LANTERN['propositions'][1]]}
     for already, problem in (([{'text': LANTERN['propositions'][0], 'as': 'P2'}], None),
                              ([{'text': LANTERN['propositions'][0], 'as': 'P9'}], r'P1–P2'),
                              ([{'text': 'Something else.', 'as': 'P1'}], 'copied exactly'),
@@ -364,28 +349,13 @@ def test_a_proposition_the_existing_card_already_says_is_named_not_carried(tmp_p
                 source_check.validate_answer(frozen, answer)
 
 
-SPLIT_ORDER = {'slug': 'arrival-order-under-markers', 'title': 'Arrival order under lit markers', 'kind': 'mechanism',
-               'essence': 'A lantern queue keeps arrival order even while readers skip by markers.',
-               'propositions': ['Skipping by a marker does not change the order of the items.'],
-               'intuition': None, 'confusions': [],
-               'flashcards': [{'q': 'Does skipping change the order?', 'a': 'No.'},
-                              {'q': 'What order holds while readers skip?', 'a': 'Arrival order.'}],
-               'source_quotes': [ARRIVAL['source_quotes'][0]],
-               'relations': [{'type': 'part_of', 'target': 'lit-marker-cost', 'note': 'one case of it'}]}
-
-
-def test_d15_a_card_of_the_source_too_large_to_merge_into_goes_to_a_split_slot(tmp_path):
-    """Decision D-15: arrival-order extends lit-marker-cost (12 propositions), carrying 1: past the limit the program
-    leaves lit-marker-cost as it is and writes arrival-order as a narrower card through a split slot; the merge
-    check is not sent back and not asked to judge it distinct."""
+def test_d15_a_source_card_past_twelve_propositions_merges_without_ingest_split(tmp_path):
+    """A card with 12 propositions accepts a 13th proposition from a same-source extends card directly (no spNN)."""
     root, job_id, _ = job(tmp_path)
     pad = [f'Lit marker fact {i} holds.' for i in range(1, 11)]
-    checks, seen = [], []
+    checks = []
 
     def produce(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            seen.append(task)
-            return {'card': SPLIT_ORDER}
         out = two_chunk_producer(task)
         for c in out['cards']:
             if c['slug'] == 'lit-marker-cost':
@@ -394,23 +364,15 @@ def test_d15_a_card_of_the_source_too_large_to_merge_into_goes_to_a_split_slot(t
 
     def check(packet):
         return keep_all(packet, **{'arrival-order': {'overlap': 'extends', 'with': 'lit-marker-cost', 'reason': 'r',
-                                                     'carry': {'propositions': list(ARRIVAL['propositions']),
-                                                               'flashcards': list(ARRIVAL['flashcards'])}}})
+                                                     'carry': {'propositions': list(ARRIVAL['propositions'])}}})
     done = run(root, job_id, reviewer(checks, check=check), with_diagrams(produce))
     assert done['status'] == 'applied', done.get('pending')
     assert len(checks) == 1 and done['source_check_refusals'] == []
-    assert [t.chunk for t in seen] == ['sp01']
-    shown = seen[0].packet['existing_card']
-    assert shown['id'] == 'lit-marker-cost' and len(shown['propositions']) == 12
-    assert done['merge_set'] == {'arrival-order': 'split'} and done['outcomes']['arrival-order'] == 'merge_carry'
+    assert done['outcomes']['arrival-order'] == 'merge_carry'
     cards_ = {c.title: c for c in read_snapshot(root).cards.values()}
     lit = cards_[CARDS['lit-marker-cost']['title']]
-    assert len(cardfmt.propositions_of(lit.body)) == 12                       # left as it was
-    assert ARRIVAL['title'] not in cards_                                      # not written as it was
-    made = cards_[SPLIT_ORDER['title']]                                        # but as the narrower card
-    assert {'type': 'part_of', 'target': lit.id} in [{k: r[k] for k in ('type', 'target')} for r in made.fm['relations']]
-    [entry] = done['split']
-    assert entry['from'] == 'arrival-order' and entry['of'] == lit.id
+    assert len(cardfmt.propositions_of(lit.body)) == 13
+    assert ARRIVAL['title'] not in cards_
 
 
 def test_when_the_merge_check_is_skipped_the_outcome_of_a_patch_set_card_follows_where_it_went(tmp_path):
@@ -421,37 +383,6 @@ def test_when_the_merge_check_is_skipped_the_outcome_of_a_patch_set_card_follows
     assert done['source_check']['status'] == 'skipped'
     assert done['patch_set'] == {'lantern-queue': 'written'} and done['outcomes']['lantern-queue'] == 'write'
     assert unchanged(root, before) and len(done['source_check_refusals']) == 3
-
-
-def test_a_split_card_the_reviewer_rejects_is_rewritten_in_each_round_then_stays_pending(tmp_path):
-    root, job_id, before = job(tmp_path, n_props=11)
-    seen = []
-    done = run(root, job_id, reviewer(split_review=lambda p: {'decision': 'revise', 'restates': True,
-                                                              'reason': 'it says what P2 says'}),
-               producer(seen=seen))
-    assert [t.chunk for t in seen] == ['sp01', 'sp01.r1', 'sp01.r2']  # max_repair_rounds = 2
-    assert seen[1].packet['review_findings']['reason'] == 'it says what P2 says'
-    assert done['status'] == 'partial' and [p['slug'] for p in done['pending']] == ['lantern-queue']
-    assert unchanged(root, before)
-
-
-@pytest.mark.parametrize('change, problem', [
-    ({'propositions': ['Old proposition 3 about routing readers!']}, 'restate the propositions'),
-    ({'relations': [{'type': 'similar_to', 'target': EXISTING}]}, 'must link card_exist with part_of'),
-    ({'source_quotes': ['words the chunk does not have']}, 'source_quotes'),
-    ({'slug': 'lantern-queue-x', 'flashcards': [{'q': 'a::b', 'a': 'c'}] * 2}, 'without "::"'),
-])
-def test_a_split_card_that_restates_or_does_not_narrow_is_refused(change, problem):
-    item = {'with': EXISTING, 'existing_propositions': [f'Old proposition {i} about routing readers.' for i in (1, 2, 3)]}
-    payload = {'card': {**SPLIT_CARD, **change}}
-    with pytest.raises(ValueError, match=problem):
-        split.validate_card(item, payload, text=LANTERN['source_quotes'][0] + ' and more', taken={'lantern-queue'},
-                            catalog_types={'part_of', 'similar_to', 'depends_on'})
-
-
-def test_a_split_review_that_accepts_a_restating_card_is_refused():
-    with pytest.raises(ValueError, match='restates'):
-        split.validate_review({'decision': 'accept', 'restates': True, 'reason': 'r'})
 
 
 # --- conflicts and the switch ----------------------------------------------------------------------------------------

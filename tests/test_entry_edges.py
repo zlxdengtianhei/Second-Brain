@@ -28,16 +28,12 @@ from secondbrain.config import ReviewPolicy
 from secondbrain.executors import api_openai
 from secondbrain.executors.host import HostExecutor
 from secondbrain.schemas import AnswerError
-from secondbrain.pipelines import ingest, split
+from secondbrain.pipelines import ingest
 from secondbrain.service import Service
 from secondbrain.store import Conflict
 from tests.helpers import build_vault
 from tests.ingest_helpers import SOURCE_NAME, build_ingest_vault, first_candidate, with_diagrams
 from tests.test_answer_repair import lantern_job
-from tests.test_ingest import settings
-from tests.test_invariants import SOURCE, two_chunk_producer
-from tests.test_patch_set import SPLIT_CARD, reviewer, run, sb_existing
-from tests.test_split_repair import BOLD, PLAIN
 
 LIMIT = ingest.ANSWER_ROLES[0].retries(ReviewPolicy()) + 1
 
@@ -61,31 +57,6 @@ def test_an_answer_file_that_is_not_utf8_is_counted_and_closes_the_run(tmp_path)
     assert all(code != 0 for code in codes) and ingest._refusals(info, ingest.ANSWER_ROLES[0]) == LIMIT
     assert run['status'] == 'failed' and run['error']['given_up'] is True
     assert 'not UTF-8 text' in info['last_validation_error']
-
-
-def test_the_split_reviewer_sees_what_the_program_repaired_in_the_card(tmp_path):
-    root = build_ingest_vault(tmp_path / 'vault')
-    settings(chunk_chars=1000)
-    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE.replace(PLAIN, BOLD), encoding='utf-8')
-    job_id = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)['job_id']
-    sb_existing(root, 11)
-
-    def produce(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            return {'card': copy.deepcopy(SPLIT_CARD)}
-        plain = {**task.packet, 'chunk': {**task.packet['chunk'], 'text': task.packet['chunk']['text'].replace(
-            BOLD, PLAIN)}}
-        return two_chunk_producer(SimpleNamespace(packet=plain))
-    seen, inner = [], reviewer()
-
-    def review(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            seen.append(task)
-        return inner(task)
-    run(root, job_id, review, with_diagrams(produce))
-    [split_review] = seen
-    assert [(r['rule'], r['before'], r['after']) for r in split_review.packet['program_repairs']] == \
-        [('quote', PLAIN, BOLD)]
 
 
 RAW_TEX = b'{"items": [{"p": "$a \\mid b$"}]}'  # \m is no JSON escape: strict JSON refuses it
@@ -154,7 +125,6 @@ CHECKS = {
     'secondbrain.pipelines.ingest': (['validate_submission', 'validate_candidate', 'validate_review',
                                       '_check_focused', '_made_amends', '_producer_answer', '_validate_rejudge'],
                                      ['always bound to a chunk slot']),
-    'secondbrain.pipelines.split': (['validate_card', 'validate_review'], []),
     'secondbrain.pipelines.notes': (['validate_summary', 'validate_concepts'], []),
     'secondbrain.pipelines.source_check': (['validate_answer'], []),
     'secondbrain.pipelines.card_diagrams': (['validate_answer'], []),

@@ -25,7 +25,7 @@ from secondbrain import config, jobs
 from secondbrain.executors import FakeExecutor
 from secondbrain.executors.base import ExecutorFailure
 from secondbrain.executors.host import HostExecutor
-from secondbrain.pipelines import ingest, split
+from secondbrain.pipelines import ingest
 from secondbrain.store import Conflict
 from tests.ingest_helpers import keep_all, packet_in
 from tests.test_invariants import LEVELS
@@ -58,8 +58,6 @@ SCENARIOS = {
     'merge check': ({}, LEVELS, None, None),
     'dispute re-judge': ({}, LEVELS, disputes_lantern_queue, None),
     'note check': ({}, NOTED, None, None),
-    'split producer': ({'n_props': 11}, LEVELS, None, None),
-    'split reviewer': ({'n_props': 11}, LEVELS, None, None),
     'context note': ({'context_note': 'summary'}, LEVELS, None, None),
     'diagram': ({}, DISTINCT, None, None),
 }
@@ -67,8 +65,8 @@ SCENARIOS = {
 
 def test_every_role_that_asks_a_model_is_in_this_test():
     assert sorted(SCENARIOS) == sorted(r.name for r in ingest.ANSWER_ROLES)
-    for slot, role in (('c01', 'producer'), ('c01.r1', 'reviewer'), ('xc01.r1', 'reviewer'), ('xr1-a-b', 'reviewer'),
-                       ('sp01.r1', 'producer'), ('sp02', 'reviewer'), ('nt-concepts', 'producer'),
+    for slot, role in (('c01', 'producer'), ('c01.r1', 'reviewer'), ('xc01.r1', 'reviewer'), ('xr1', 'reviewer'),
+                       ('nt-concepts', 'producer'),
                        ('dg01.r1', 'producer'), ('nc-c01.r1', 'reviewer')):
         assert ingest.answer_role(slot, role) in ingest.ANSWER_ROLES  # one role per slot and executor role
     with pytest.raises(ingest.IngestError):
@@ -190,23 +188,6 @@ def drive(root, job_id, respond, times=8):
     return ends, done
 
 
-def test_p6c_a_split_review_without_matches_is_asked_three_times_then_the_split_card_waits_for_the_owner(tmp_path):
-    root, job_id, _ = job(tmp_path, n_props=11)
-    asked, inner = [], reviewer()
-
-    def respond(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            asked.append(task.chunk)
-            return {'decision': 'accept', 'restates': False, 'reason': 'faithful'}  # no matches: refused
-        return inner(task)
-    ends, done = drive(root, job_id, respond)
-    assert ends == ['partial'] and len(asked) == LIMIT
-    [pending] = [p for p in done['pending'] if p['slug'] == 'lantern-queue']
-    assert f"the split reviewer's answer failed validation {LIMIT} times" in pending['reason']
-    assert 'matches' in pending['reason']
-    assert done['patch_set'] == {'lantern-queue': 'pending'}
-
-
 def test_p6c_a_judgement_again_of_the_wrong_shape_is_asked_three_times_then_the_card_waits_with_the_dispute(tmp_path):
     root, job_id, _ = job(tmp_path)
     asked, inner = [], reviewer(check=disputes_lantern_queue)
@@ -214,10 +195,10 @@ def test_p6c_a_judgement_again_of_the_wrong_shape_is_asked_three_times_then_the_
     def respond(task):
         if task.chunk.startswith('xr'):
             asked.append(task.chunk)
-            return {'slug': 'lantern-queue', 'overlap': 'sideways', 'with': [], 'reason': 'r'}
+            return {'items': [{'slug': 'lantern-queue', 'overlap': 'sideways', 'with': [], 'reason': 'r'}]}
         return inner(task)
     ends, done = drive(root, job_id, respond)
-    assert ends == ['partial'] and asked == ['xr1-lantern-queue'] * LIMIT
+    assert ends == ['partial'] and asked == ['xr1'] * LIMIT
     [pending] = [p for p in done['pending'] if p['slug'] == 'lantern-queue']
     assert 'it answers another question' in pending['reason']  # the dispute
     assert f"the dispute re-judge's answer failed validation {LIMIT} times" in pending['reason']

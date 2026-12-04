@@ -40,23 +40,23 @@ def test_a_patch_that_says_a_point_of_the_card_again_is_sent_back_and_the_card_s
         if len(checks) == 1:  # everything of the card that extends it, as before
             return keep_all(packet)
         return keep_all(packet, _patches={EXISTING: {
-            'propositions': [LANTERN['propositions'][1]], 'flashcards': [LANTERN['flashcards'][1]],
-            'already': [{'text': LANTERN['propositions'][0], 'as': 'P1'},
-                        {'text': LANTERN['flashcards'][0]['q'], 'as': 'Q1'}]}})
+            'propositions': [LANTERN['propositions'][1]],
+            'already': [{'text': LANTERN['propositions'][0], 'as': 'P1'}]}})
     done = run(root, job_id, reviewer(checks, check=check))
     assert done['status'] == 'applied', done.get('pending')
     body = card_of(root, EXISTING).body
     assert cardfmt.propositions_of(body) == ['Every item stays in the order it arrived in.',
                                              'Markers cost one word each.', LANTERN['propositions'][1]]
-    assert [f['q'] for f in cardfmt.flashcards_of(body)] == ['In what order does the queue keep its items?',
-                                                             LANTERN['flashcards'][1]['q']]
-    # each already row is in the result, for a judge to check that P1 says it (second verdict, not blocking 2)
-    assert done['merged_into_existing'][0]['already'] == [{'text': LANTERN['propositions'][0], 'as': 'P1'},
-                                                          {'text': LANTERN['flashcards'][0]['q'], 'as': 'Q1'}]
+    # Review cards from the incoming card are appended wholesale without blocking source_check
+    assert [f['q'] for f in cardfmt.flashcards_of(body)] == [
+        'In what order does the queue keep its items?',
+        LANTERN['flashcards'][0]['q'],
+        LANTERN['flashcards'][1]['q'],
+    ]
+    assert done['merged_into_existing'][0]['already'] == [{'text': LANTERN['propositions'][0], 'as': 'P1'}]
     [refusal] = done['source_check_refusals']
     assert refusal['slot'] == 'xc01'
     assert f"{LANTERN['propositions'][0]!r} may say again what {EXISTING} P1 says" in refusal['message']
-    assert f"{LANTERN['flashcards'][0]['q']!r} may ask again what {EXISTING} Q1 asks" in refusal['message']
 
 
 # --- the shapes, against one invented existing card -----------------------------------------------------------------
@@ -101,41 +101,27 @@ def test_a_replacement_that_says_another_proposition_of_the_card_again_goes_back
         check(frozen_with(by), replace=[{'proposition': 'P2', 'by': by}])
 
 
-@pytest.mark.parametrize('question, says', [
-    ('易位时王走几格、车怎么走？', 'may ask again what kc_old Q1 asks'),     # asked again with more in it
-    ('灯笼队列按什么顺序保存？', 'may ask again what kc_old Q2 asks'),       # the same question, "this" named
-    ('王车易位时，王走几格?', 'looks the same as kc_old Q1'),               # the same question, other punctuation
-    ('王车易位时王走几格？', 'asks what kc_old Q1 asks'),                    # the same words
+@pytest.mark.parametrize('question', [
+    '易位时王走几格、车怎么走？',
+    '灯笼队列按什么顺序保存？',
+    '王车易位时，王走几格?',
+    '王车易位时王走几格？',
 ])
-def test_a_carried_question_the_card_asks_goes_back(question, says):
-    with pytest.raises(ValueError, match=says):
-        check(frozen_with('新的一点。', from_flashcards=[(question, '答。')]), propositions=['新的一点。'],
-              flashcards=[{'q': question, 'a': '答。'}])
+def test_carried_questions_are_decoupled_and_never_refuse_validation(question):
+    assert check(frozen_with('新的一点。', from_flashcards=[(question, '答。')]), propositions=['新的一点。'],
+                 flashcards=[{'q': question, 'a': '答。'}])
 
 
-def test_a_near_match_that_is_another_point_stays_when_the_answer_says_why_an_exact_one_never_does():
-    question = '易位时王走几格、车怎么走？'
-    frozen = frozen_with('新的一点。', from_flashcards=[(question, '答。')])
-    patch = {'propositions': ['新的一点。'], 'flashcards': [{'q': question, 'a': '答。'}]}
-    assert check(frozen, **patch, differs=[{'text': question, 'from': 'Q1', 'reason': 'it asks about the rook too'}])
+def test_a_near_match_proposition_stays_when_differs_says_why_an_exact_one_never_does():
+    near = '每一项都按到达顺序存进灯笼队列。'
+    frozen = frozen_with(near)
+    assert check(frozen, propositions=[near], differs=[{'text': near, 'from': 'P1', 'reason': 'other scope'}])
     with pytest.raises(ValueError, match='differs\\[0\\].from must name'):
-        check(frozen, **patch, differs=[{'text': question, 'from': 'Q9', 'reason': 'r'}])
-    exact = '王车易位时王走几格？'
-    frozen = frozen_with('新的一点。', from_flashcards=[(exact, '两格。')])  # Q1, answer and all: never
-    with pytest.raises(ValueError, match='is kc_old Q1, answer and all: leave it out'):
-        check(frozen, propositions=['新的一点。'], flashcards=[{'q': exact, 'a': '两格。'}],
-              differs=[{'text': exact, 'from': 'Q1', 'reason': 'r'}])
-    # D-25: Q1's words with another answer go back naming both answers, and stay when differs says why
-    frozen = frozen_with('新的一点。', from_flashcards=[(exact, '答。')])
-    with pytest.raises(ValueError, match="asks what kc_old Q1 asks, but their answers differ \\('两格。' and '答。'\\)"):
-        check(frozen, propositions=['新的一点。'], flashcards=[{'q': exact, 'a': '答。'}])
-    assert check(frozen, propositions=['新的一点。'], flashcards=[{'q': exact, 'a': '答。'}],
-                 differs=[{'text': exact, 'from': 'Q1', 'reason': 'both answers are needed'}])
-    # D-21: one the comparison finds the same, but not word for word, stays when differs says why
-    marks = '王车易位时，王走几格?'
-    frozen = frozen_with('新的一点。', from_flashcards=[(marks, '答。')])
-    assert check(frozen, propositions=['新的一点。'], flashcards=[{'q': marks, 'a': '答。'}],
-                 differs=[{'text': marks, 'from': 'Q1', 'reason': 'it asks about castling on the other side'}])
+        check(frozen, propositions=[near], differs=[{'text': near, 'from': 'P9', 'reason': 'r'}])
+    exact = '灯笼队列按到达顺序保存每一项。'
+    frozen = frozen_with(exact)
+    with pytest.raises(ValueError, match='says what kc_old P1 says word for word'):
+        check(frozen, propositions=[exact], differs=[{'text': exact, 'from': 'P1', 'reason': 'r'}])
 
 
 @pytest.mark.parametrize('proposition, question', [

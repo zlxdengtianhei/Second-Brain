@@ -91,10 +91,6 @@ def _spec(kind: str) -> KindSpec:
         from . import explain as m
         return KindSpec('explain_write.md', 'explain_review.md', m.SCHEMA, m.REVIEW_SCHEMA,
                         m.validate, m.apply, m.check_review)
-    if kind == 'advice':
-        from . import advise as m
-        return KindSpec('advise.md', 'review_advise.md', m.SCHEMA, m.REVIEW_SCHEMA,
-                        m.validate, m.apply, m.check_review)
     if kind == 'regroup':
         from . import regroup as m
         return KindSpec('regroup.md', 'review_regroup.md', m.SCHEMA, m.REVIEW_SCHEMA,

@@ -1,6 +1,5 @@
-"""`sb repillar` files cards under another pillar of their domain (by hand, by a plan file, or as a reviewed
-`sb advise` split advised); `sb domcreate` takes out the pillars its moves leave empty; a gateway prefix does not
-decide a model's family. The example vault's cards are used; the advice answers are invented."""
+"""`sb repillar` files cards under another pillar of their domain (by hand or by a plan file); `sb domcreate` takes
+out the pillars its moves leave empty; a gateway prefix does not decide a model's family."""
 import copy
 import json
 import shutil
@@ -9,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from secondbrain import advise, cli, config, domcreate, gates, jobs, topics
+from secondbrain import cli, config, domcreate, gates, jobs, topics
 from secondbrain.executors.fake import FakeExecutor
 from secondbrain.runner import run_job
 from secondbrain.vault import parse_note, read_snapshot
@@ -153,52 +152,6 @@ def test_a_plan_file_moves_several_groups_in_one_transaction(flat, capsys, tmp_p
     assert ids_of(flat, 'Spacing') == study[:5] and ids_of(flat, 'Practice') == study[5:]
     run(capsys, flat, 'recover', applied['job_id'], '--rollback')
     assert files(flat) == before
-
-
-SPLIT = {'decision': 'split_pillars',
-         'argument': 'The two groups answer different parts of the question and link only inside themselves.',
-         'pillars': [{'name': 'Spacing and testing', 'why': 'When and how to practise recall.', 'groups': ['g1']},
-                     {'name': 'Making sense', 'why': 'How new material is tied to what is known.', 'groups': ['g2']}]}
-
-
-def _advice(root, decision='accept', answer=SPLIT):
-    job_id = advise.prepare(root, domain='learning', pillar='Study strategies')['job_id']
-    run_job(root, job_id, producer=FakeExecutor('gpt-test', responder=lambda task: copy.deepcopy(answer)),
-            reviewer=FakeExecutor('claude-test', responder=lambda task: {'items': [
-                {'id': 'advice', 'decision': decision, 'reason': 'the counts are the packet’s'}]}))
-    return job_id
-
-
-def test_a_reviewed_split_advice_is_carried_out(flat, capsys):
-    job_id = _advice(flat)
-    groups = {g['id']: sorted(c['id'] for c in g['cards']) for g in jobs.read_input(flat, job_id)['groups']}
-    applied = run(capsys, flat, 'repillar', '--advice', job_id, '--apply')
-    assert applied['from'] == f'advice {job_id}'
-    assert ids_of(flat, 'Spacing and testing') == groups['g1'] and ids_of(flat, 'Making sense') == groups['g2']
-    tax = {p['name']: p for p in taxonomy(flat)['pillars']}
-    assert tax['Making sense']['why'] == 'How new material is tied to what is known.'
-    scattered = applied['kept_in_place']
-    assert ('Study strategies' in tax) == bool(scattered)  # a card no group took stays where it was
-    assert run(capsys, flat, 'status')['issues'] == []
-
-
-@pytest.mark.parametrize('decision, answer, problem', [
-    ('revise', SPLIT, 'did not accept'),
-    ('accept', {'decision': 'keep', 'argument': SPLIT['argument']}, 'not split_pillars'),
-])
-def test_an_advice_is_carried_out_only_as_a_reviewed_split(flat, capsys, decision, answer, problem):
-    job_id = _advice(flat, decision, answer)
-    before = files(flat)
-    assert problem in run(capsys, flat, 'repillar', '--advice', job_id, code=2)['error']
-    assert files(flat) == before
-
-
-def test_an_advice_whose_pillar_changed_is_asked_again(flat, capsys):
-    job_id = _advice(flat)
-    moving = ids_of(flat, 'Study strategies')[:1]
-    run(capsys, flat, 'repillar', '--ids', *moving, '--to', 'Memory', '--apply')
-    refused = run(capsys, flat, 'repillar', '--advice', job_id, code=3)
-    assert 'changed after the advice' in refused['error'] and 'sb advise' in refused['error']
 
 
 def test_domcreate_takes_out_the_pillar_its_moves_empty(vault, capsys):

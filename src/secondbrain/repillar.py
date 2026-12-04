@@ -1,10 +1,10 @@
 """`sb repillar`: file cards under another pillar of their own domain, as one recoverable transaction.
 
-This is how a large pillar is split into pillars of its domain (`sb advise` decided ``split_pillars``), and how a few
-cards are moved by hand between pillars of one map. `sb relocate` moves cards between domains, `sb classify` only
+This is how cards are moved by hand between pillars of one map (for model-driven oversize pillar
+splitting, use closed-loop `sb regroup`). `sb relocate` moves cards between domains, `sb classify` only
 fills a missing or illegal classification, and `sb curate` adds pillars but never moves a card; this command closes
-that gap. It judges no meaning and asks no model: which cards go where comes from a reviewed advice job (its groups
-and pillars) or from the owner (``--ids … --to``, or a plan file).
+that gap. It judges no meaning and asks no model: which cards go where comes from the owner
+(``--ids … --to``, or a plan file).
 
 One transaction (`sb recover <job> --rollback` puts every byte back) changes only:
 
@@ -37,49 +37,15 @@ from .classification import writable_snapshot
 from .store import Conflict, digest
 from .vault import parse_note, read_snapshot
 
-#: Characters of a pillar name (the longest name `sb advise` allows, in either card language).
+#: Characters of a pillar name (the longest name `sb regroup` allows, in either card language).
 NAME_MAX = 48
 #: The frontmatter keys a move may change, so the only lines of a card that may differ.
 PLACEMENT = ('pillar', 'topic')
 
 
 # ---------------------------------------------------------------------------
-# What moves where: one spec, from an advice job, from ids, or from a plan file
+# What moves where: one spec, from ids or from a plan file
 # ---------------------------------------------------------------------------
-def spec_from_advice(root: Path, snapshot, job_id: str) -> dict:
-    """The moves of a reviewed ``split_pillars`` advice, while the pillar's evidence is the one it judged."""
-    from .advise import job_id_of, packet_of
-    state = jobs.load(root, job_id)
-    if state.get('kind') != 'advice':
-        raise ValueError(f'{job_id} is not an advice job (sb advise)')
-    advice = state.get('advice') if state.get('status') == 'applied' else None
-    if not advice:
-        raise ValueError(f'the advice job {job_id} has no advice yet; finish it with sb advise --job {job_id}')
-    packet = jobs.read_input(root, job_id)
-    domain, pillar = packet['domain']['id'], packet['pillar']['name']
-    if advice.get('decision') != 'split_pillars':
-        other = {'new_domain': 'a new domain is made with sb domcreate',
-                 'keep': 'the pillar stays whole'}.get(advice.get('decision'), 'nothing to move')
-        raise ValueError(f'the advice {job_id} is {advice.get("decision")!r}, not split_pillars: {other}')
-    review = advice.get('review') or {}
-    if review.get('decision') != 'accept':
-        raise ValueError(f'the review of advice {job_id} did not accept it ({review.get("decision")!r}: '
-                         f'{review.get("reason")}); ask again with sb advise --domain {domain} --pillar {pillar}')
-    try:
-        now = job_id_of(packet_of(snapshot, domain, pillar))
-    except ValueError:
-        now = None
-    if now != job_id:
-        raise Conflict(f'the cards or links of pillar {pillar!r} changed after the advice {job_id}; ask again with '
-                       f'sb advise --domain {domain} --pillar {pillar}')
-    candidate = jobs.artifact(root, state, 'candidate')
-    groups = {g['id']: [c['id'] for c in g['cards']] for g in packet['groups']}
-    pillars = [{'name': p['name'].strip(), 'why': p['why'].strip(),
-                'ids': [cid for gid in p['groups'] for cid in groups[gid]]} for p in candidate['pillars']]
-    return {'domain': domain, 'from': f'advice {job_id}', 'pillars': pillars,
-            'kept': [c['id'] for c in packet['scattered']], 'source_pillar': pillar}
-
-
 def spec_from_ids(ids: list[str], to: str, why: str | None = None, domain: str | None = None) -> dict:
     if not ids or not to:
         raise ValueError('give the cards (--ids) and the pillar they go to (--to)')

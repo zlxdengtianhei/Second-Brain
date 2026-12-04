@@ -3,8 +3,8 @@
 A mechanical fix writes no new knowledge text: it adds, retypes or removes a
 relation, refiles the card under a topic the taxonomy has, or drops one review
 card. The program checks only that the result is legal (the type is open to the
-card's domain and its inverse to the target's, the topic is curated, two review
-cards or more stay, the link to the card an ``extends`` card extends stays); it
+card's domain and its inverse to the target's, the topic is curated, the link to
+the card an ``extends`` card extends stays); it
 does not check that a direction or a drop is right. A fix that is not legal
 turns the card's ``accept`` into an ordinary ``revise`` (:func:`refused`), and
 the producer repairs it in a repair round. Each fix is listed in the job's
@@ -101,8 +101,6 @@ def problems(card: dict, amend, *, closed: Callable, legal: Callable, domain_of:
         elif op == 'drop_flashcard' and item['q'] not in {f.get('q') for f in now.get('flashcards') or []}:
             out.append(f'{at}: it has no review card asking {item["q"]!r}')
         now = apply(now, [item])
-    if len(now.get('flashcards') or []) < 2:
-        out.append('after the fixes it keeps fewer than 2 review cards')
     for r in now.get('relations') or []:
         if r.get('type') and domain_of(r.get('target')) is not None:
             why = closed(r['type'], now.get('domain'), domain_of(r['target']))
