@@ -115,41 +115,137 @@ def test_overlap_notice_three_categories_and_independent_card():
         'kc_merged', 'rag', '多源融合卡', '检索',
         sources=[{'path': '40_Sources/a.md', 'sha256': '111'}, {'path': '40_Sources/b.md', 'sha256': '222'}],
     )
-    c_rel = _card(
-        'kc_rel', 'rag', '相似概念', '检索',
+    c_sim = _card(
+        'kc_sim', 'rag', '普通相似概念', '检索',
         rels=[{'type': 'similar_to', 'target': 'kc_indep'}],
     )
+    c_contrast = _card(
+        'kc_contrast', 'rag', '反义对比概念', '检索',
+        rels=[{'type': 'contrasts_with', 'target': 'kc_indep'}],
+    )
+    c_same = _card(
+        'kc_same', 'rag', '强同义桥概念', '检索',
+        rels=[{'type': 'same_concept_as', 'target': 'kc_shared'}],
+    )
     c_split = _card('kc_split', 'rag', '拆分兄弟', '检索', split_from='kc_merged')
-    # Check pure independent card separately (c_rel points to kc_indep, so add a truly isolated card)
     c_pure = _card('kc_pure', 'rag', '纯独立卡', '检索')
-    snap = _two_domain_snapshot([c_indep, c_shared, c_merged, c_rel, c_split, c_pure])
+    snap = _two_domain_snapshot([c_indep, c_shared, c_merged, c_sim, c_contrast, c_same, c_split, c_pure])
     ptrs = [pointers.make_row('rag', '索引', 'kc_shared', at='2026-12-04T12:00:00Z', job_id='j1')]
 
+    # Pure independent card, plain similar_to, and contrasts_with MUST NOT trigger overlap_notice
     assert membership.overlap_notice(c_pure, snap, ptrs, language='zh') is None
     assert membership.overlap_notice(c_pure, snap, ptrs, language='en') is None
+    assert membership.overlap_notice(c_sim, snap, ptrs, language='zh') is None
+    assert membership.overlap_notice(c_contrast, snap, ptrs, language='zh') is None
+    assert membership.overlap_notice(c_indep, snap, ptrs, language='zh') is None
 
+    # Cross-domain pointer card shows human-readable domain names (not raw slugs when moc/title exists)
+    from dataclasses import replace
     n_shared_zh = membership.overlap_notice(c_shared, snap, ptrs, language='zh')
-    assert n_shared_zh and '可能重复' in n_shared_zh and 'databases' in n_shared_zh and 'rag' in n_shared_zh
+    assert n_shared_zh and '可能重复' in n_shared_zh and 'Databases Map' in n_shared_zh and 'RAG Map' in n_shared_zh
+    assert 'databases' not in n_shared_zh and 'rag' not in n_shared_zh
     n_shared_en = membership.overlap_notice(c_shared, snap, ptrs, language='en')
-    assert n_shared_en and 'possible overlap' in n_shared_en and 'databases' in n_shared_en
+    assert n_shared_en and 'possible overlap' in n_shared_en and 'Databases Map' in n_shared_en and 'RAG Map' in n_shared_en
 
+    # Explicit domain 'title' takes priority over 'moc'
+    snap_titled = replace(
+        snap,
+        catalog={
+            **snap.catalog,
+            'domains': {
+                'databases': {'moc': 'DB Map', 'title': '数据库与向量存储', 'question': '?'},
+                'rag': {'moc': 'RAG Map', 'title': 'RAG 示例图谱', 'question': '?'},
+            },
+        },
+    )
+    n_titled = membership.overlap_notice(c_shared, snap_titled, ptrs, language='zh')
+    assert n_titled and '数据库与向量存储' in n_titled and 'RAG 示例图谱' in n_titled
+
+    # Multi-source and active merge counts
     n_merged = membership.overlap_notice(c_merged, snap, ptrs, language='zh')
     assert n_merged and '2 份来源' in n_merged
+    two_merges = [
+        {'merge_id': 'm1', 'status': 'active', 'canonical': {'id': 'kc_merged'}},
+        {'merge_id': 'm2', 'status': 'active', 'canonical': {'id': 'kc_merged'}},
+    ]
+    n_merged_2 = membership.overlap_notice(c_merged, snap, ptrs, ledger_rows=two_merges, language='zh')
+    assert n_merged_2 and '2 份来源' in n_merged_2 and '2 次合并' in n_merged_2
+    n_merged_2_en = membership.overlap_notice(c_merged, snap, ptrs, ledger_rows=two_merges, language='en')
+    assert n_merged_2_en and '2 sources' in n_merged_2_en and '2 merges' in n_merged_2_en
 
-    n_rel = membership.overlap_notice(c_rel, snap, ptrs, language='zh')
-    assert n_rel and 'similar_to' in n_rel
-    # Incoming overlap relation also triggers on target
-    n_indep_incoming = membership.overlap_notice(c_indep, snap, ptrs, language='zh')
-    assert n_indep_incoming and 'similar_to' in n_indep_incoming
-
+    # Strong bridge same_concept_as and split_from still trigger
+    n_same = membership.overlap_notice(c_same, snap, ptrs, language='zh')
+    assert n_same and 'same_concept_as' in n_same
     n_split = membership.overlap_notice(c_split, snap, ptrs, language='zh')
     assert n_split and 'split_from' in n_split
 
     # Ledger active merge triggers notice even with 1 source; tombstoned merge does not
     ledger = [{'merge_id': 'm1', 'status': 'active', 'canonical': {'id': 'kc_pure'}}]
     assert membership.overlap_notice(c_pure, snap, ptrs, ledger_rows=ledger, language='zh') is not None
+    ledger_two = ledger + [{'merge_id': 'm2', 'status': 'active', 'canonical': {'id': 'kc_pure'}}]
+    n_pure_two = membership.overlap_notice(c_pure, snap, ptrs, ledger_rows=ledger_two, language='zh')
+    assert n_pure_two and '2 次概念合并' in n_pure_two
     ledger_unmerged = ledger + [{'merge_id': 'm1', 'status': 'unmerged'}]
     assert membership.overlap_notice(c_pure, snap, ptrs, ledger_rows=ledger_unmerged, language='zh') is None
+
+    # Open factual conflict triggers on BOTH 'card' and 'with' endpoints; vanishes once cleared
+    open_c = [{'card': 'kc_pure', 'with': 'kc_indep', 'detail': 'disagree on fact'}]
+    n_c1 = membership.overlap_notice(c_pure, snap, ptrs, conflict_rows=open_c, language='zh')
+    n_c2 = membership.overlap_notice(c_indep, snap, ptrs, conflict_rows=open_c, language='en')
+    assert n_c1 and '事实冲突' in n_c1
+    assert n_c2 and 'factual conflict' in n_c2
+    assert membership.overlap_notice(c_pure, snap, ptrs, conflict_rows=[], language='zh') is None
+
+
+def test_overlap_notice_live_open_conflicts_closes_when_target_edited(tmp_path):
+    """Disk-backed open_conflicts triggers overlap_notice and stops once the target card text changes."""
+    import json
+    from secondbrain import layout as layouts
+    from secondbrain.pipelines import ingest as ingest_mod
+    from secondbrain.vault import read_snapshot
+
+    root = tmp_path / 'vault'
+    lay = layouts.DEFAULT
+    (root / lay.knowledge / 'rag').mkdir(parents=True)
+    (root / lay.taxonomy).mkdir(parents=True)
+    (root / lay.catalog).parent.mkdir(parents=True)
+    (root / lay.catalog).write_text(json.dumps({
+        'schema': 'secondbrain-catalog/1', 'language': 'zh',
+        'tracks': [{'id': 't1', 'title': 'T1', 'domains': ['rag']}],
+        'domains': {'rag': {'moc': 'RAG 图谱', 'question': '?'}},
+        'relation_types': ['similar_to'], 'inverse_relations': {'similar_to': 'similar_to'},
+        'domain_relations': {},
+    }, ensure_ascii=False), encoding='utf-8')
+    (root / lay.taxonomy / 'RAG 图谱.yaml').write_text(json.dumps({
+        'title': 'RAG 图谱', 'narrative': 'n', 'pillars': [{'name': '检索', 'order': 1, 'why': 'w'}],
+    }, ensure_ascii=False), encoding='utf-8')
+    a_path = root / lay.knowledge / 'rag' / '卡甲.md'
+    b_path = root / lay.knowledge / 'rag' / '卡乙.md'
+    a_path.write_text('---\nid: kc_a\ntitle: 卡甲\ndomain: rag\npillar: 检索\n---\n## 本质\n版本一。\n\n## 命题\n- P1. 说法一。\n', encoding='utf-8')
+    b_path.write_text('---\nid: kc_b\ntitle: 卡乙\ndomain: rag\npillar: 检索\n---\n## 本质\n版本二。\n\n## 命题\n- P1. 说法二。\n', encoding='utf-8')
+    (root / lay.registry).write_text(json.dumps({'notes': [
+        {'id': 'kc_a', 'path': '10_Knowledge/rag/卡甲.md', 'title': '卡甲', 'domain': 'rag', 'pillar': '检索'},
+        {'id': 'kc_b', 'path': '10_Knowledge/rag/卡乙.md', 'title': '卡乙', 'domain': 'rag', 'pillar': '检索'},
+    ]}, ensure_ascii=False), encoding='utf-8')
+
+    snap = read_snapshot(root)
+    row = {
+        'card': 'kc_b', 'slug': 'b', 'title': '卡乙', 'with': 'kc_a', 'with_title': '卡甲',
+        'with_digest': ingest_mod.content_digest(snap.cards['kc_a']),
+        'detail': '说法一与说法二冲突', 'by': 'reviewer', 'job_id': 'j1', 'source_sha256': 'sha1', 'at': '2026-12-04T10:00:00Z',
+    }
+    (root / lay.conflicts).write_text(json.dumps(row, ensure_ascii=False) + '\n', encoding='utf-8')
+
+    n_a = membership.overlap_notice(snap.cards['kc_a'], snap, language='zh')
+    n_b = membership.overlap_notice(snap.cards['kc_b'], snap, language='zh')
+    assert n_a and '事实冲突' in n_a
+    assert n_b and '事实冲突' in n_b
+
+    # Editing kc_a's text changes its content_digest -> conflict closes -> notice disappears
+    a_path.write_text('---\nid: kc_a\ntitle: 卡甲\ndomain: rag\npillar: 检索\n---\n## 本质\n已人工修正。\n\n## 命题\n- P1. 修正后的说法。\n', encoding='utf-8')
+    snap2 = read_snapshot(root)
+    assert membership.overlap_notice(snap2.cards['kc_a'], snap2, language='zh') is None
+    assert membership.overlap_notice(snap2.cards['kc_b'], snap2, language='zh') is None
 
 
 def test_moc_uses_membership_for_counts_order_cycles_and_notices():

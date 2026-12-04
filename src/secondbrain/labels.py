@@ -511,8 +511,11 @@ OVERLAP = {
         'list_sep': '、',
         'cross_domain': '此卡跨领域共享（正本在 {home}，另关联 {others}），不同领域复习时会分别出现',
         'multi_source': '由 {n} 份来源合并而成',
+        'multi_source_merges': '由 {n} 份来源合并（{m} 次合并）',
         'multi_source_active': '含多源合并记录',
+        'multi_source_active_count': '含 {m} 次概念合并记录',
         'relations': '与其他卡存在关联（{tags}）',
+        'conflict': '存在未解决的事实冲突待人工确认',
         'pillar_line_with_pointers': '- %s（%d 卡，其中 %d 张经指针）',
     },
     'en': {
@@ -523,8 +526,11 @@ OVERLAP = {
         'cross_domain': 'shared across domains (canonical in {home}, also linked from {others}); '
                         'appears separately when reviewing each domain',
         'multi_source': 'merged from {n} sources',
+        'multi_source_merges': 'merged from {n} sources ({m} merges)',
         'multi_source_active': 'contains an active multi-source merge',
+        'multi_source_active_count': 'contains {m} active merge records',
         'relations': 'closely related to other cards ({tags})',
+        'conflict': 'has an unresolved factual conflict pending review',
         'pillar_line_with_pointers': '- %s (cards: %d, incl. %d via pointers)',
     },
 }

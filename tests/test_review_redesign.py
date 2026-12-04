@@ -149,7 +149,7 @@ def test_overlap_notice_all_three_categories_in_queue_and_daily_review_page(tmp_
     q = reviews.queue(root, t0)
     by_id = {c['id']: c for c in q['cards']}
     assert 'overlap_notice' in by_id['kc_hnsw']
-    assert 'databases' in by_id['kc_hnsw']['overlap_notice']
+    assert '数据库图谱' in by_id['kc_hnsw']['overlap_notice']
     assert 'overlap_notice' in by_id['kc_quant']
     assert 'split_from' in by_id['kc_quant']['overlap_notice']
 

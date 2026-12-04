@@ -14,8 +14,21 @@ from typing import Iterable, Mapping, Sequence
 from . import labels, levels
 from . import pointers as pointer_store
 
-#: Relation types that indicate strong conceptual overlap or sibling contrast.
-OVERLAP_RELATION_TYPES = frozenset({'same_concept_as', 'similar_to', 'contrasts_with'})
+#: Relation types that indicate strong same-concept overlap (plain ``similar_to`` and ``contrasts_with`` are excluded).
+OVERLAP_RELATION_TYPES = frozenset({'same_concept_as'})
+
+
+def domain_display_name(snapshot, domain: str) -> str:
+    """Human-readable display name for ``domain`` (``title`` -> ``moc`` -> raw slug)."""
+    catalog = getattr(snapshot, 'catalog', None)
+    domains = catalog.get('domains') if isinstance(catalog, Mapping) else None
+    meta = domains.get(domain) if isinstance(domains, Mapping) else None
+    if isinstance(meta, Mapping):
+        for key in ('title', 'moc'):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return domain
 
 
 @dataclass(frozen=True)
@@ -168,19 +181,25 @@ def _active_merge_ids(ledger_rows: Iterable[Mapping]) -> set[str]:
     return active - unmerged
 
 
-def _has_active_merge(card_id: str, ledger_rows: Iterable[Mapping]) -> bool:
+def _active_merge_count(card_id: str, ledger_rows: Iterable[Mapping]) -> int:
     live = _active_merge_ids(ledger_rows)
     if not live:
-        return False
+        return 0
+    seen: set[str] = set()
     for row in ledger_rows or ():
         if not isinstance(row, Mapping) or row.get('status') != 'active':
             continue
-        if row.get('merge_id') not in live:
+        mid = row.get('merge_id')
+        if mid not in live or mid in seen:
             continue
         canonical = row.get('canonical')
         if isinstance(canonical, Mapping) and canonical.get('id') == card_id:
-            return True
-    return False
+            seen.add(mid)
+    return len(seen)
+
+
+def _has_active_merge(card_id: str, ledger_rows: Iterable[Mapping]) -> bool:
+    return _active_merge_count(card_id, ledger_rows) > 0
 
 
 def _distinct_source_count(card) -> int:
@@ -226,15 +245,36 @@ def _resolve_ledger(snapshot, ledger_rows: Iterable[Mapping] | None) -> Sequence
     return merge.load_ledger(root)
 
 
+def _resolve_conflicts(snapshot, conflict_rows: Iterable[Mapping] | None) -> Sequence[Mapping]:
+    if conflict_rows is not None:
+        return list(conflict_rows)
+    root = getattr(snapshot, 'root', None)
+    if root is None:
+        return ()
+    from .pipelines.ingest import open_conflicts
+    return open_conflicts(root, snapshot)
+
+
+def _has_open_conflict(card_id: str, conflict_rows: Iterable[Mapping]) -> bool:
+    for row in conflict_rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get('card') == card_id or row.get('with') == card_id:
+            return True
+    return False
+
+
 def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
-                   ledger_rows: Iterable[Mapping] | None = None, *, language: str = 'zh') -> str | None:
+                   ledger_rows: Iterable[Mapping] | None = None,
+                   conflict_rows: Iterable[Mapping] | None = None,
+                   *, language: str = 'zh') -> str | None:
     """Return a concise one-sentence possible-overlap notice, or ``None`` for an independent card.
 
-    Covers three overlap signals:
+    Covers four high-signal triggers:
     1. Cross-domain shared card (mounted via >= 1 pointer in another domain);
     2. Multi-source merged card (active entry in ``merge_ledger`` or >= 2 distinct sources);
-    3. Strong conceptual overlap / sibling relation (``same_concept_as``, ``similar_to``,
-       ``contrasts_with``, or ``split_from``).
+    3. Strong conceptual overlap / lineage (``same_concept_as`` or ``split_from``);
+    4. Unresolved factual conflict in ``conflicts.jsonl`` matching ``card`` or ``with``.
     """
     if isinstance(card, str):
         card = snapshot.cards.get(card)
@@ -246,25 +286,34 @@ def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
     other_domains = [d for d in all_domains if d != card.domain]
 
     resolved_ledger = _resolve_ledger(snapshot, ledger_rows)
-    merged_by_ledger = _has_active_merge(card.id, resolved_ledger)
+    active_merge_count = _active_merge_count(card.id, resolved_ledger)
     distinct_sources = _distinct_source_count(card)
-    is_multi_source = merged_by_ledger or distinct_sources >= 2
+    is_multi_source = active_merge_count >= 1 or distinct_sources >= 2
 
     rel_tags = _overlap_relation_tags(card, snapshot)
+    resolved_conflicts = _resolve_conflicts(snapshot, conflict_rows)
+    has_conflict = _has_open_conflict(card.id, resolved_conflicts)
 
-    if not other_domains and not is_multi_source and not rel_tags:
+    if not other_domains and not is_multi_source and not rel_tags and not has_conflict:
         return None
 
     T = labels.overlap(lang)
     reasons: list[str] = []
     if other_domains:
-        others = T['list_sep'].join(other_domains)
-        reasons.append(T['cross_domain'].format(home=card.domain, others=others))
+        home_name = domain_display_name(snapshot, card.domain)
+        other_names = T['list_sep'].join(domain_display_name(snapshot, d) for d in other_domains)
+        reasons.append(T['cross_domain'].format(home=home_name, others=other_names))
     if is_multi_source:
-        if distinct_sources >= 2:
+        if distinct_sources >= 2 and active_merge_count >= 2:
+            reasons.append(T['multi_source_merges'].format(n=distinct_sources, m=active_merge_count))
+        elif distinct_sources >= 2:
             reasons.append(T['multi_source'].format(n=distinct_sources))
+        elif active_merge_count >= 2:
+            reasons.append(T['multi_source_active_count'].format(m=active_merge_count))
         else:
             reasons.append(T['multi_source_active'])
     if rel_tags:
         reasons.append(T['relations'].format(tags=T['list_sep'].join(rel_tags)))
+    if has_conflict:
+        reasons.append(T['conflict'])
     return T['prefix'] + T['sep'].join(reasons) + T['end']
