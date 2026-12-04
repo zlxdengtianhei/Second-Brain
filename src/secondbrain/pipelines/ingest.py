@@ -3305,6 +3305,120 @@ def _stage_same_home_relocation(
     return old_domain, old_pillar, old_topic
 
 
+def _source_domain_backpointers(
+    snapshot,
+    owner_place: dict,
+    produced: list[dict],
+    merged_into_existing: list[dict],
+    final_cards: dict,
+    pointer_rows: list[dict],
+    new_rows: list[dict],
+    now: str,
+    job_id: str,
+) -> tuple[list[dict], list[dict]]:
+    """Mount clean pointers in ``owner_place['domain']`` for cards produced or merged into another domain."""
+    from .. import pointers as pointer_store
+    source_domain = owner_place.get('domain')
+    if not isinstance(source_domain, str) or source_domain not in (snapshot.catalog.get('domains') or {}):
+        return [], []
+    src_pillars = pillars_of(snapshot, source_domain)
+    if not src_pillars:
+        return [], []
+
+    # Collect every target card written or merged by this job whose final home is outside source_domain
+    targets: list[tuple[str, str | None]] = []
+    seen_targets: set[str] = set()
+    for p in produced:
+        cid = p.get('id')
+        card = final_cards.get(cid) if isinstance(cid, str) else None
+        if card is not None and card.domain != source_domain and cid not in seen_targets:
+            seen_targets.add(cid)
+            targets.append((cid, None))
+    for m in merged_into_existing:
+        cid = m.get('id')
+        card = final_cards.get(cid) if isinstance(cid, str) else None
+        if card is not None and card.domain != source_domain and cid not in seen_targets:
+            seen_targets.add(cid)
+            targets.append((cid, m.get('merge_id')))
+    if not targets:
+        return [], []
+
+    # Pick mounting pillar in source_domain by priority:
+    # 1. Explicit owner_place['pillar'] if valid;
+    # 2. Most frequent valid pillar among cards this job placed/merged in source_domain;
+    # 3. Most frequent valid pillar of source_domain relation targets of cross-routed cards, else first pillar.
+    pillar_order = {name: idx for idx, name in enumerate(src_pillars)}
+    chosen_topic: str | None = None
+    explicit_pil = owner_place.get('pillar')
+    if isinstance(explicit_pil, str) and explicit_pil in src_pillars:
+        src_pillar = explicit_pil
+        explicit_top = owner_place.get('topic')
+        if isinstance(explicit_top, str) and explicit_top in (src_pillars[src_pillar].get('topics') or ()):
+            chosen_topic = explicit_top
+    else:
+        job_pil_counts: dict[str, int] = {}
+        job_top_counts: dict[tuple[str, str], int] = {}
+        for cid in [p.get('id') for p in produced] + [m.get('id') for m in merged_into_existing]:
+            card = final_cards.get(cid) if isinstance(cid, str) else None
+            if card is None or card.domain != source_domain:
+                continue
+            pil = card.fm.get('pillar')
+            if isinstance(pil, str) and pil in src_pillars:
+                job_pil_counts[pil] = job_pil_counts.get(pil, 0) + 1
+                top = card.fm.get('topic')
+                if isinstance(top, str) and top in (src_pillars[pil].get('topics') or ()):
+                    job_top_counts[(pil, top)] = job_top_counts.get((pil, top), 0) + 1
+        if job_pil_counts:
+            src_pillar = min(job_pil_counts, key=lambda name: (-job_pil_counts[name], pillar_order.get(name, 999), name))
+            matching_tops = {top: cnt for (pil, top), cnt in job_top_counts.items() if pil == src_pillar}
+            if matching_tops:
+                chosen_topic = min(matching_tops, key=lambda t: (-matching_tops[t], t))
+        else:
+            rel_pil_counts: dict[str, int] = {}
+            for cid, _ in targets:
+                card = final_cards.get(cid)
+                if card is None:
+                    continue
+                for rel in card.fm.get('relations') or ():
+                    tgt = rel.get('target') if isinstance(rel, dict) else None
+                    tcard = final_cards.get(tgt) if isinstance(tgt, str) else None
+                    if tcard is not None and tcard.domain == source_domain:
+                        pil = tcard.fm.get('pillar')
+                        if isinstance(pil, str) and pil in src_pillars:
+                            rel_pil_counts[pil] = rel_pil_counts.get(pil, 0) + 1
+            if rel_pil_counts:
+                src_pillar = min(rel_pil_counts, key=lambda name: (-rel_pil_counts[name], pillar_order.get(name, 999), name))
+            else:
+                src_pillar = next(iter(src_pillars))
+
+    if levels.is_flat(src_pillars[src_pillar]):
+        src_topic = None
+    else:
+        valid_tops = list(src_pillars[src_pillar].get('topics') or ())
+        src_topic = chosen_topic if chosen_topic in valid_tops else (valid_tops[0] if valid_tops else None)
+
+    already_pointed = {
+        r.get('into') for r in (*pointer_rows, *new_rows)
+        if isinstance(r, dict) and r.get('kind') == pointer_store.POINTER and r.get('domain') == source_domain
+    }
+    extra_rows: list[dict] = []
+    extra_written: list[dict] = []
+    for cid, mid in targets:
+        if cid in already_pointed:
+            continue
+        already_pointed.add(cid)
+        extra_rows.append(pointer_store.make_row(
+            source_domain, src_pillar, cid, at=now, job_id=job_id, merge_id=mid, topic=src_topic,
+        ))
+        extra_written.append({
+            'slug': None, 'into': cid, 'domain': source_domain, 'pillar': src_pillar,
+            'by': 'source_domain_backpointer',
+            **({'merge_id': mid} if mid else {}),
+            'reason': f'routed from source domain {source_domain} into {final_cards[cid].domain}',
+        })
+    return extra_rows, extra_written
+
+
 def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> dict:
     from ..moc import build_mocs
     from ..projections import current_day, entry_projection, planned_paths
@@ -3962,6 +4076,13 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
                                      'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
                                      'reason': row.get('reason'), 'by': 'producer'})
     final_cards_map = {**snapshot.cards, **updated}
+    if owner_place.get('domain'):
+        src_ptr_rows, src_written_ptrs = _source_domain_backpointers(
+            snapshot, owner_place, produced, merged_into_existing, final_cards_map,
+            pointer_rows, new_rows, now, job_id,
+        )
+        new_rows.extend(src_ptr_rows)
+        written_pointers.extend(src_written_ptrs)
     rows_merged = pointer_store.merge(pointer_rows, new_rows)
     rows_after, removed_self_pointers = _strip_self_pointers(rows_merged, final_cards_map)
     pointer_change = pointer_store.change(root, rows_after)

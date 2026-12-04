@@ -758,3 +758,128 @@ def test_wave3_cards_patch_and_merge_preserve_and_normalize_latex(tmp_path):
     restored, conflicts = merge._invert_card_ops(merged_bytes, ops, merge_id='m-latex')
     assert conflicts == []
     assert cardfmt.content_digest(restored) == cardfmt.content_digest(raw)
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 Fix 3: Cross-domain routed/merged cards auto-mount pointers in --domain source domain
+# ---------------------------------------------------------------------------
+def test_wave3_source_domain_backpointers_scenarios_a_b_c(tmp_path, monkeypatch):
+    """Scenarios A (--domain only), B (--domain + --pillar all routed away), C (no --domain free ingest)."""
+    from secondbrain import pointers as pointer_store
+    from secondbrain.executors import FakeExecutor
+    from tests.ingest_helpers import SOURCE_NAME, keep_all, with_diagrams, CARDS
+    from tests.helpers import DOMAIN, EXISTING, PILLAR, TOPIC
+    from tests.test_cross_domain_bridge import OTHER_DOMAIN, OTHER_PILLAR, OTHER_TOPIC, ORDER_QUOTE, is_source_check_task
+    from tests.test_invariants import SOURCE
+
+    # --- Scenario A: --domain attention (no --pillar): 1 card stays in attention/PILLAR,
+    # 1 new card routes to OTHER_DOMAIN, 1 card routes to OTHER_DOMAIN and merges into OTHER_DOMAIN existing card ---
+    root_a = _make_ingest_judge_vault(tmp_path / 'scen_a', monkeypatch)
+    other_existing = next(cid for cid, c in vault.read_snapshot(root_a).cards.items() if c.domain == OTHER_DOMAIN)
+    # Make other_existing sb-format so it can accept an extends merge
+    oe_path = root_a / vault.read_snapshot(root_a).cards[other_existing].path
+    oe_head = oe_path.read_bytes().decode('utf-8').split('\n---\n', 1)[0] + '\n---\n'
+    oe_path.write_bytes((
+        oe_head + '## 本质\n他域已有卡。\n\n## 命题\n- P1. 他域已有命题。\n\n## 相关\n暂无。\n\n## 复习卡\n他域问？::他域答。\n'
+    ).encode('utf-8'))
+
+    (root_a / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+    q1 = CARDS['lantern-queue']['source_quotes'][0]
+    q2 = CARDS['queue-order']['source_quotes'][0]
+    c_home = {**CARDS['lantern-queue'], 'slug': 'home-stay', 'title': '本域常驻卡',
+              'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC,
+              'propositions': ['本域常驻命题。'], 'flashcards': [{'q': '本域问？', 'a': '本域答。'}],
+              'relations': [], 'source_quotes': [q1]}
+    c_other_new = {**CARDS['queue-order'], 'slug': 'other-new', 'title': '他域新建卡',
+                   'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
+                   'propositions': ['他域新建命题。'], 'flashcards': [{'q': '他域新问？', 'a': '他域新答。'}],
+                   'relations': [], 'source_quotes': [q2]}
+    c_other_ext = {**CARDS['queue-order'], 'slug': 'other-ext', 'title': '他域补充卡',
+                   'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
+                   'propositions': ['他域补充的第二个命题。'], 'flashcards': [{'q': '他域补问？', 'a': '他域补答。'}],
+                   'relations': [{'type': 'similar_to', 'target': other_existing, 'note': 'extends other'}],
+                   'source_quotes': [q2]}
+
+    def prod_a(task):
+        text = task.packet['chunk']['text']
+        cards_out, cov = [], []
+        if q1 in text:
+            cards_out.append(c_home)
+            cov.append({'source_quote': q1, 'disposition': 'card', 'cards': ['home-stay'], 'reason': 'r1'})
+        if q2 in text:
+            cards_out.extend([c_other_new, c_other_ext])
+            cov.append({'source_quote': q2, 'disposition': 'card', 'cards': ['other-new', 'other-ext'], 'reason': 'r2'})
+        if not cov:
+            cov.append({'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'})
+        return {'cards': cards_out, 'new_topics': [], 'coverage': cov}
+
+    def rev_a(task):
+        if is_source_check_task(task):
+            return keep_all(task.packet)
+        rows = []
+        for c in task.packet['candidate']['cards']:
+            if c['slug'] == 'other-ext':
+                rows.append({'slug': 'other-ext', 'decision': 'accept', 'overlap': 'extends',
+                             'with': [other_existing], 'reason': 'extends other domain card'})
+            else:
+                rows.append({'slug': c['slug'], 'decision': 'accept', 'overlap': 'distinct', 'with': [], 'reason': 'ok'})
+        return {'cards': rows, 'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+    job_a = ingest.prepare(root_a, root_a / '00_Inbox' / SOURCE_NAME, placement={'domain': DOMAIN})
+    res_a = ingest.advance(root_a, job_a['job_id'],
+                           producer=FakeExecutor('gpt-test', responder=with_diagrams(prod_a)),
+                           reviewer=FakeExecutor('claude-test', responder=rev_a))
+    assert res_a['status'] == 'applied'
+
+    snap_a = vault.read_snapshot(root_a)
+    ptrs_a = pointer_store.load(root_a)
+    new_other_id = next(cid for cid, c in snap_a.cards.items() if c.title == '他域新建卡')
+    assert snap_a.cards[new_other_id].domain == OTHER_DOMAIN
+    assert any(p['domain'] == DOMAIN and p['pillar'] == PILLAR and p['into'] == new_other_id for p in ptrs_a)
+    assert any(p['domain'] == DOMAIN and p['pillar'] == PILLAR and p['into'] == other_existing for p in ptrs_a)
+    assert placement.verify_invariants(snap_a, ptrs_a, root=root_a) == []
+    # Source domain MOC contains both pointer cards
+    moc_a = moc.build_mocs(snap_a, affected_domains={DOMAIN}, pointers=ptrs_a)
+    moc_text_a = '\n'.join(v.decode('utf-8') for v in moc_a.files.values())
+    assert '他域新建卡' in moc_text_a
+    assert snap_a.cards[other_existing].title in moc_text_a
+
+    # --- Scenario B: --domain attention --pillar PILLAR, ALL cards route away to OTHER_DOMAIN ---
+    root_b = _make_ingest_judge_vault(tmp_path / 'scen_b', monkeypatch)
+    (root_b / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+
+    def prod_b(task):
+        text = task.packet['chunk']['text']
+        if q2 in text:
+            return {'cards': [c_other_new], 'new_topics': [], 'coverage': [
+                {'source_quote': q2, 'disposition': 'card', 'cards': ['other-new'], 'reason': 'r'},
+                {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+        return {'cards': [], 'new_topics': [], 'coverage': [
+            {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+
+    def rev_b(task):
+        if is_source_check_task(task):
+            return keep_all(task.packet)
+        return {'cards': [{'slug': 'other-new', 'decision': 'accept', 'overlap': 'distinct', 'with': [], 'reason': 'ok'}],
+                'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+    job_b = ingest.prepare(root_b, root_b / '00_Inbox' / SOURCE_NAME, placement={'domain': DOMAIN, 'pillar': PILLAR})
+    res_b = ingest.advance(root_b, job_b['job_id'],
+                           producer=FakeExecutor('gpt-test', responder=with_diagrams(prod_b)),
+                           reviewer=FakeExecutor('claude-test', responder=rev_b))
+    assert res_b['status'] == 'applied'
+    snap_b = vault.read_snapshot(root_b)
+    ptrs_b = pointer_store.load(root_b)
+    new_other_b = next(cid for cid, c in snap_b.cards.items() if c.title == '他域新建卡')
+    assert any(p['domain'] == DOMAIN and p['pillar'] == PILLAR and p['into'] == new_other_b for p in ptrs_b)
+    assert placement.verify_invariants(snap_b, ptrs_b, root=root_b) == []
+
+    # --- Scenario C: free ingest (NO --domain) -> NO extra source-domain backpointers ---
+    root_c = _make_ingest_judge_vault(tmp_path / 'scen_c', monkeypatch)
+    (root_c / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+    job_c = ingest.prepare(root_c, root_c / '00_Inbox' / SOURCE_NAME)
+    res_c = ingest.advance(root_c, job_c['job_id'],
+                           producer=FakeExecutor('gpt-test', responder=with_diagrams(prod_b)),
+                           reviewer=FakeExecutor('claude-test', responder=rev_b))
+    assert res_c['status'] == 'applied'
+    assert pointer_store.load(root_c) == []
