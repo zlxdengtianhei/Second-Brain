@@ -35,10 +35,16 @@ def _flat_pillars(snapshot) -> set:
 SEED = 20261108
 
 
-def sizes(snapshot) -> Counter:
-    """``{(domain, pillar, topic): cards}`` over the classified cards."""
-    return Counter((c.domain, c.fm.get('pillar'), c.fm.get('topic')) for c in snapshot.cards.values()
-                   if c.fm.get('pillar') and c.fm.get('topic'))
+def sizes(snapshot, pointer_rows=None) -> Counter:
+    """``{(domain, pillar, topic): members}`` over classified home cards and cross-domain pointers."""
+    from . import membership
+    flat = _flat_pillars(snapshot)
+    counts: Counter = Counter()
+    for m in membership.members(snapshot, pointer_rows):
+        topic = m.topic or (m.pillar if m.pillar and (m.domain, m.pillar) in flat else None)
+        if m.pillar and topic:
+            counts[(m.domain, m.pillar, topic)] += 1
+    return counts
 
 
 def _curated(snapshot) -> dict:
@@ -55,19 +61,20 @@ def _curated(snapshot) -> dict:
     return out
 
 
-def hints(snapshot) -> dict:
+def hints(snapshot, pointer_rows=None) -> dict:
     """What `sb status` says about topic sizes: topics past :data:`MAX_TOPIC` cards (largest first, with the
-    command that curates their domain), curated topics no card uses, and how many cards are filed under a
-    topic their taxonomy does not list."""
-    counts = sizes(snapshot)
+    command that curates their domain), flat pillars at :data:`PILLAR_REVIEW_AT` members (home + pointers),
+    curated topics no member uses, and how many members are filed under a topic their taxonomy does not list."""
+    counts = sizes(snapshot, pointer_rows)
     curated = _curated(snapshot)
     flat = _flat_pillars(snapshot)
     oversize = []
     for (d, p, t), n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
         if (d, p) in flat and t == p:
             if n >= PILLAR_REVIEW_AT:
-                proposal = split_proposal(snapshot, d, p, t)
+                proposal = split_proposal(snapshot, d, p, t, pointer_rows=pointer_rows)
                 oversize.append({'domain': d, 'pillar': p, 'level': 'pillar', 'cards': n, 'limit': PILLAR_REVIEW_AT,
+                                 'command': f'sb regroup --domain {d} --pillar {p}',
                                  'proposal': _brief(proposal)})
         elif n > MAX_TOPIC:
             oversize.append({'domain': d, 'pillar': p, 'topic': t, 'cards': n, 'limit': MAX_TOPIC,
@@ -118,8 +125,9 @@ def partition(snapshot, ids: set, *, seed: int = SEED) -> tuple[list[list[str]],
     return groups, sorted(scattered)
 
 
-def split_proposal(snapshot, domain: str, pillar: str, topic: str, *, seed: int = SEED) -> dict:
-    """How the cards of one topic could split, by their relations (see the module text).
+def split_proposal(snapshot, domain: str, pillar: str, topic: str, *, seed: int = SEED,
+                   pointer_rows=None) -> dict:
+    """How the members (home cards + pointers) of one topic/pillar could split, by their relations.
 
     ``{"domain", "pillar", "topic", "cards", "seed", "groups": [{"size", "cards": [{id, title}],
     "needs_second_round"}], "scattered": [{id, title}]}``; ``groups`` is empty when no group reaches
@@ -131,8 +139,11 @@ def split_proposal(snapshot, domain: str, pillar: str, topic: str, *, seed: int 
         from .labels import install_hint
         return {'domain': domain, 'pillar': pillar, 'topic': topic,
                 'unavailable': f'split proposals need networkx ({install_hint("curate", "en")})'}
-    ids = {cid for cid, c in snapshot.cards.items()
-           if (c.domain, c.fm.get('pillar'), c.fm.get('topic')) == (domain, pillar, topic)}
+    from . import membership
+    flat = _flat_pillars(snapshot)
+    mems = membership.members(snapshot, pointer_rows, domain=domain, pillar=pillar)
+    ids = {m.card_id for m in mems
+           if (m.topic or (m.pillar if (domain, pillar) in flat else None)) == topic}
     members, scattered = partition(snapshot, ids, seed=seed)
 
     def shown(cid):
@@ -145,8 +156,9 @@ def split_proposal(snapshot, domain: str, pillar: str, topic: str, *, seed: int 
             'scattered': [shown(c) for c in sorted(scattered)]}
 
 
-def proposals(snapshot, domains) -> list[dict]:
+def proposals(snapshot, domains, pointer_rows=None) -> list[dict]:
     """A split proposal for every topic of ``domains`` past :data:`MAX_TOPIC` cards, largest first."""
     wanted = set(domains)
-    return [split_proposal(snapshot, h['domain'], h['pillar'], h.get('topic', h['pillar']))
-            for h in hints(snapshot)['oversize'] if h['domain'] in wanted]
+    return [split_proposal(snapshot, h['domain'], h['pillar'], h.get('topic', h['pillar']),
+                           pointer_rows=pointer_rows)
+            for h in hints(snapshot, pointer_rows)['oversize'] if h['domain'] in wanted]

@@ -55,12 +55,22 @@ def body_view(body: str) -> str:
     return '\n'.join(out).strip() + '\n'
 
 
-def _card_entry(card) -> dict:
+def _card_entry(card, *, via: str = 'home', home_domain: str | None = None,
+                language: str = 'zh', overlap_notice: str | None = None) -> dict:
     """What the writer gets of a card: its whole-body view (:func:`secondbrain.cards.view`, the one way packets
     read cards) without links, review cards and diagram, and how to cite it."""
     shown = card_text.view(card, 'body')
-    return {'id': shown['id'], 'title': shown['title'], 'cite': link_name(card), 'kind': card.fm.get('kind'),
-            'sha256': card.sha256, 'body': body_view(shown['body'])}
+    entry = {'id': shown['id'], 'title': shown['title'], 'cite': link_name(card), 'kind': card.fm.get('kind'),
+             'sha256': card.sha256, 'body': body_view(shown['body'])}
+    if via == 'pointer':
+        home = home_domain or card.domain
+        entry['via'] = 'pointer'
+        entry['home_domain'] = home
+        entry['canonical_note'] = (f'正本在 {home} 领域' if language == 'zh'
+                                   else f'Canonical card stands in domain {home}')
+    if overlap_notice:
+        entry['overlap_notice'] = overlap_notice
+    return entry
 
 
 def link_name(card) -> str:
@@ -76,8 +86,9 @@ def _moc_of(snapshot, domain: str) -> str:
 
 
 def resolve_scope(snapshot, *, domain: str | None = None, moc: str | None = None,
-                  ids: list[str] | None = None) -> tuple[str, list[str], list]:
-    """``(map title, domains of that map, cards in scope)``."""
+                  ids: list[str] | None = None, pointer_rows=None) -> tuple[str, list[str], list]:
+    """``(map title, domains of that map, cards in scope)`` including cross-domain pointer members."""
+    from .. import membership
     if bool(domain) == bool(moc):
         raise SkeletonError('Give exactly one of --domain or --moc')
     title = moc or _moc_of(snapshot, domain)
@@ -85,7 +96,12 @@ def resolve_scope(snapshot, *, domain: str | None = None, moc: str | None = None
                      if isinstance(e, dict) and e.get('moc') == title)
     if not domains:
         raise SkeletonError(f'No domain uses the map {title!r}')
-    chosen = [c for c in snapshot.cards.values() if c.domain in domains]
+    seen: dict[str, object] = {}
+    for d in domains:
+        for m in membership.members(snapshot, pointer_rows, domain=d):
+            if m.card_id not in seen and m.card_id in snapshot.cards:
+                seen[m.card_id] = snapshot.cards[m.card_id]
+    chosen = list(seen.values())
     if ids:
         missing = sorted(set(ids) - {c.id for c in chosen})
         if missing:
@@ -141,28 +157,46 @@ def _relations(unit_cards: list, cards_by_id: dict) -> list[dict]:
 
 
 def build(snapshot, *, domain: str | None = None, moc: str | None = None, ids: list[str] | None = None,
-          mode: str = 'sequential', language: str = 'zh', tag: str = '') -> dict:
+          mode: str = 'sequential', language: str = 'zh', tag: str = '', pointer_rows=None) -> dict:
     """The frozen job input for one export (see the module docstring)."""
+    from .. import membership
     if mode not in {'sequential', 'parallel'}:
         raise SkeletonError('mode must be sequential or parallel')
     if language not in PER_CARD:
         raise SkeletonError(f'language must be one of {sorted(PER_CARD)}')
-    title, domains, chosen = resolve_scope(snapshot, domain=domain, moc=moc, ids=ids)
+    title, domains, chosen = resolve_scope(snapshot, domain=domain, moc=moc, ids=ids, pointer_rows=pointer_rows)
     taxonomy = snapshot.taxonomies.get(title)
     issues: list = []
     pillars, pillar_topics, narrative, _ = moc_module._taxonomy_structure(taxonomy, title, issues)
     by_id = {c.id: c for c in chosen}
+    # Membership bindings for this map's domains so pointer cards file under their mounted pillar/topic.
+    member_by_card: dict[str, membership.Member] = {}
+    for d in domains:
+        for m in membership.members(snapshot, pointer_rows, domain=d):
+            if m.card_id not in by_id:
+                continue
+            prev = member_by_card.get(m.card_id)
+            if prev is None or (prev.via == 'pointer' and m.via == 'home'):
+                member_by_card[m.card_id] = m
     placed: set = set()
     sections = []
     for name, order, why, topics in pillars:
         parts = []
         small = []
+        flat_pillar = topics == [name]
         for topic in topics:
-            group = [c for c in chosen if c.fm.get('pillar') == name and c.fm.get('topic') == topic]
+            group = []
+            for c in chosen:
+                m = member_by_card.get(c.id)
+                if m is None:
+                    continue
+                eff_topic = m.topic or (m.pillar if flat_pillar else None)
+                if m.pillar == name and eff_topic == topic:
+                    group.append(c)
             if not group:
                 continue
             ordered, _ = moc_module.learning_order(group)
-            if len(group) < SMALL_TOPIC or topics == [name]:  # a flat pillar has no sub-sections (levels)
+            if len(group) < SMALL_TOPIC or flat_pillar:  # a flat pillar has no sub-sections (levels)
                 small.extend(ordered)
             else:
                 parts.append((topic, ordered))
@@ -208,7 +242,16 @@ def build(snapshot, *, domain: str | None = None, moc: str | None = None, ids: l
         out_sections.append({'pillar': section['pillar'], 'order': section['order'], 'why': section['why'],
                              'units': section_units, 'residual': bool(section.get('residual'))})
 
-    cards = {c.id: _card_entry(c) for c in chosen}
+    cards = {
+        c.id: _card_entry(
+            c,
+            via=member_by_card[c.id].via if c.id in member_by_card else 'home',
+            home_domain=c.domain,
+            language=language,
+            overlap_notice=membership.overlap_notice(c, snapshot, pointer_rows, language=language),
+        )
+        for c in chosen
+    }
     links = sorted({link_name(c) for c in snapshot.cards.values()} | {c.title for c in snapshot.cards.values()})
     return {'schema': SCHEMA, 'moc': title, 'domains': domains, 'narrative': narrative,
             'language': language, 'mode': mode, 'tag': tag, 'length_unit': 'chars' if language == 'zh' else 'words',

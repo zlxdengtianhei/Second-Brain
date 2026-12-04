@@ -115,6 +115,20 @@ class CardMeta:
     rank: float = 0
     pillar: str = ""
     topic: str = ""
+    domains: tuple[str, ...] = ()
+    overlap_notice: str | None = None
+
+
+def _meta_domains(meta: CardMeta) -> tuple[str, ...]:
+    if meta.domains:
+        return meta.domains
+    return (meta.domain,) if meta.domain else ()
+
+
+def _in_domains(meta: CardMeta, domains: Sequence[str]) -> bool:
+    if not domains:
+        return True
+    return bool(set(_meta_domains(meta)) & set(domains))
 
 
 @dataclass
@@ -823,11 +837,12 @@ def summarize(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, *,
     for meta in cards:
         known.add(meta.id)
         st = result.states.get(meta.id)
-        row = domains.setdefault(meta.domain or "", _empty_counts())
         s = study_state(st, mastered_days)
         due = is_due(st, now, day_start_hour)
         reviewed = st is not None and st.last_day == today
-        for bucket in (totals, row):
+        card_domains = _meta_domains(meta) or ("",)
+        domain_buckets = [domains.setdefault(d, _empty_counts()) for d in dict.fromkeys(card_domains)]
+        for bucket in (totals, *domain_buckets):
             bucket["total"] += 1
             bucket[s] += 1
             if s != "unlearned":
@@ -965,7 +980,7 @@ def rank_cards(cards: Iterable[CardMeta], pillars: Mapping[str, PillarInfo],
 def eligible_new(meta: CardMeta, domains: Sequence[str]) -> bool:
     if meta.kind == "record" or meta.status == "needs-review":
         return False
-    return not domains or meta.domain in domains
+    return _in_domains(meta, domains)
 
 
 def build_queue(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, *,
@@ -983,7 +998,7 @@ def build_queue(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, 
         if st is None:
             if eligible_new(meta, domains):
                 candidates.append(meta)
-        elif is_due(st, now, day_start_hour):
+        elif is_due(st, now, day_start_hour) and _in_domains(meta, domains):
             due.append((st.due, meta.id, meta))
     due.sort(key=lambda x: (x[0], x[1]))
     known = {m.id for m in metas}
@@ -1249,6 +1264,11 @@ def queue_report(review_dir: Path, cards: Iterable[CardMeta], now: datetime, *,
         st = result.states.get(meta.id)
         row: dict[str, Any] = {"id": meta.id, "title": meta.title, "domain": meta.domain,
                                "path": meta.path, "kind": kind}
+        all_doms = _meta_domains(meta)
+        if len(all_doms) > 1:
+            row["domains"] = list(all_doms)
+        if meta.overlap_notice:
+            row["overlap_notice"] = meta.overlap_notice
         if st is not None:
             row["due"] = format_utc(st.due)
             row["state"] = st.state

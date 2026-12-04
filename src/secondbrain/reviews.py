@@ -59,18 +59,25 @@ def default_section() -> str:
     return cardfmt.HEADINGS[config.active().card_language]['flashcards']
 
 
-def card_metas(snapshot) -> list:
+def card_metas(snapshot, pointer_rows=None) -> list:
+    from . import membership
     rr = _registry()
+    if pointer_rows is None and getattr(snapshot, 'root', None) is not None:
+        from . import pointers as pointer_store
+        pointer_rows = pointer_store.load(snapshot.root)
+    lang = config.active().card_language
     out = []
     for card in snapshot.cards.values():
         fm = card.fm
         relations = tuple((r['type'], r['target']) for r in fm.get('relations') or []
                           if isinstance(r, dict) and isinstance(r.get('type'), str)
                           and isinstance(r.get('target'), str))
+        doms = membership.domains_of(card.id, snapshot, pointer_rows)
+        notice = membership.overlap_notice(card, snapshot, pointer_rows, language=lang)
         out.append(rr.CardMeta(id=card.id, title=card.title or '', domain=card.domain or '',
                                kind=str(fm.get('kind') or ''), status=str(fm.get('status') or ''),
                                path=card.path, relations=relations, pillar=str(fm.get('pillar') or ''),
-                               topic=str(fm.get('topic') or '')))
+                               topic=str(fm.get('topic') or ''), domains=doms, overlap_notice=notice))
     return out
 
 
