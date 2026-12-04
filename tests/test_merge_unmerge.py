@@ -491,3 +491,99 @@ def test_unmerge_exit_codes_2_3_4_5_and_pillar_fallback(tmp_path, monkeypatch, c
     assert out_fb['pillar_fallback'] is not None
     # Post-merge manual edit on A was preserved under --force-keep
     assert '人工已修订' in read_snapshot(root).cards['kc_hnsw'].body
+
+
+def test_unmerge_home_new_domain_returns_canonical_to_old_domain(tmp_path, monkeypatch):
+    """Judge Probe P2c: unmerging a home==new_domain merge returns canonical back to relocated_from."""
+    root = _make_vault(tmp_path, monkeypatch)
+    snap0 = read_snapshot(root)
+    assert snap0.cards['kc_hnsw'].domain == 'rag'
+    assert sorted(m.card_id for m in membership.members(snap0, domain='rag')) == ['kc_bm25', 'kc_hnsw']
+
+    origin = _origin_b(snap0)
+    plan = merge.plan_merge(
+        snap0, 'kc_hnsw', origin,
+        add_props=['HNSW 在数据库引擎中常驻共享缓冲池。'],
+        add_flashcards=[{'q': 'HNSW 在数据库常驻何处？', 'a': '共享缓冲池。'}],
+        home_domain='databases',
+        home_pillar='旧数据库支柱',
+        source_info={'path': '40_Sources/db_p2c.md', 'sha256': 'p2c111', 'locator': 'sec 2'},
+        language='zh',
+    )
+    assert plan.ledger_row['canonical']['relocated_from'] == {
+        'domain': 'rag', 'pillar': '检索索引', 'topic': None,
+    }
+    mres = merge.apply_merge(root, plan, snapshot=snap0)
+    assert mres.relocated is True
+    snap1 = read_snapshot(root)
+    assert snap1.cards['kc_hnsw'].domain == 'databases'
+    assert 'kc_hnsw' in [m.card_id for m in membership.members(snap1, domain='rag')]
+
+    # Unmerge -> canonical returns to rag, origin restored in databases, zero pointers left
+    ures = merge.unmerge(root, mres.merge_id, apply=True)
+    assert ures.status == 'applied'
+    assert ures.canonical_returned_to is not None
+    assert ures.canonical_returned_to['domain'] == 'rag'
+    assert ures.canonical_returned_to['pillar'] == '检索索引'
+
+    snap2 = read_snapshot(root)
+    ptrs2 = pointer_store.load(root)
+    assert snap2.cards['kc_hnsw'].domain == 'rag'
+    assert snap2.cards['kc_hnsw_db'].domain == 'databases'
+    assert ptrs2 == []
+    assert sorted(m.card_id for m in membership.members(snap2, domain='rag')) == ['kc_bm25', 'kc_hnsw']
+    assert sorted(m.card_id for m in membership.members(snap2, domain='databases')) == ['kc_hnsw_db', 'kc_quant']
+    assert placement.verify_invariants(snap2, ptrs2) == []
+
+    # Return move recorded in placement_log.jsonl
+    log_path = root / '_data/secondbrain/placement_log.jsonl'
+    log_rows = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    assert any(
+        any(m.get('card_id') == 'kc_hnsw' and m.get('to_domain') == 'rag' for m in r.get('moves') or ())
+        for r in log_rows
+    )
+
+
+def test_unmerge_home_new_domain_returns_canonical_after_t2_old_pillar_split(tmp_path, monkeypatch):
+    """If the old domain's pillar was split/renamed at T2, unmerge resolves return pillar via placement_log."""
+    root = _make_vault(tmp_path, monkeypatch)
+    snap0 = read_snapshot(root)
+    origin = _origin_b(snap0)
+    plan = merge.plan_merge(
+        snap0, 'kc_hnsw', origin,
+        add_props=['HNSW 在数据库支持磁盘页缓存。'],
+        home_domain='databases',
+        home_pillar='旧数据库支柱',
+        source_info={'path': '40_Sources/db_t2.md', 'sha256': 't2p2c', 'locator': 'sec 1'},
+        language='zh',
+    )
+    mres = merge.apply_merge(root, plan, snapshot=snap0)
+
+    # T2: rename rag pillar 检索索引 -> 新检索架构 via placement.apply (pillar_map)
+    snap1 = read_snapshot(root)
+    rag_moc = snap1.catalog['domains']['rag']['moc']
+    pplan_t2 = placement.PlacementPlan(
+        moves=(placement.Move(card_id='kc_bm25', to_domain='rag', to_pillar='新检索架构'),),
+        taxonomy_overrides={
+            rag_moc: {
+                'title': rag_moc,
+                'narrative': 'RAG 主线。',
+                'pillars': [{'name': '新检索架构', 'order': 1, 'why': '演进后的检索支柱。'}],
+            },
+        },
+        pillar_map={'rag': {'检索索引': '新检索架构'}},
+        reason='T2 rag pillar evolution',
+    )
+    placement.apply(root, pplan_t2, snapshot=snap1)
+
+    # T3: unmerge resolves relocated_from pillar 向量检索 -> 新检索架构
+    ures = merge.unmerge(root, mres.merge_id, apply=True)
+    assert ures.status == 'applied'
+    assert ures.canonical_returned_to['domain'] == 'rag'
+    assert ures.canonical_returned_to['pillar'] == '新检索架构'
+    snap2 = read_snapshot(root)
+    ptrs2 = pointer_store.load(root)
+    assert snap2.cards['kc_hnsw'].domain == 'rag'
+    assert snap2.cards['kc_hnsw'].fm['pillar'] == '新检索架构'
+    assert ptrs2 == []
+    assert placement.verify_invariants(snap2, ptrs2) == []

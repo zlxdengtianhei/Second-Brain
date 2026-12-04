@@ -256,3 +256,29 @@ def test_mode_migrate_triggered_by_unmerge_preserves_history_and_cache_equivalen
         assert migrated_st.difficulty == db_state_before.difficulty
         assert migrated_st.due == db_state_before.due
         assert migrated_st.reps == db_state_before.reps
+
+
+def test_single_domain_new_today_quota_isolated_per_domain(tmp_path, monkeypatch):
+    """Non-Blocker #3: hitting new_per_day in domain A does not zero single-domain new_quota in domain B."""
+    from zoneinfo import ZoneInfo
+    root = _make_vault(tmp_path, monkeypatch)
+    tz = ZoneInfo('Europe/Stockholm')
+    t0 = datetime(2026, 12, 4, 10, 0, tzinfo=tz)
+
+    # Study 1 new card in rag today (new_per_day=1)
+    reviews.log(root, 'kc_hnsw', t0, rating=3, domain='rag', device='dev-q')
+
+    # Single-domain rag: quota exhausted (1/1 used today in rag)
+    q_rag = reviews.queue(root, t0 + timedelta(minutes=10), new_per_day=1, domains=['rag'])
+    assert q_rag['new_quota'] == 0
+    assert q_rag['new_count'] == 0
+
+    # Single-domain databases: independent scoped quota -> still has 1/1 available today!
+    q_db = reviews.queue(root, t0 + timedelta(minutes=10), new_per_day=1, domains=['databases'])
+    assert q_db['new_quota'] == 1
+    assert q_db['new_count'] == 1
+    assert [c['id'] for c in q_db['cards'] if c['kind'] == 'new'] == ['kc_quant']
+
+    # Vault-wide mixed queue keeps global new_today cap
+    q_global = reviews.queue(root, t0 + timedelta(minutes=10), new_per_day=1)
+    assert q_global['new_quota'] == 0

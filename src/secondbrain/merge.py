@@ -170,6 +170,8 @@ class UnmergePlan:
     origin_path: str
     origin_render_bytes: bytes
     origin_status: str
+    canonical_after_path: str = ''
+    canonical_return_move: placement.Move | None = None
     pillar_remapped: dict | None = None
     pillar_fallback: dict | None = None
     relink_updates: dict[str, tuple[str, str, bytes]] = field(default_factory=dict)  # cid -> (path, before_sha, after)
@@ -195,6 +197,7 @@ class UnmergeResult:
     origin_pillar: str
     origin_path: str
     origin_status: str
+    canonical_returned_to: dict | None = None
     pillar_remapped: dict | None = None
     pillar_fallback: dict | None = None
     conflicts_kept: tuple[dict, ...] = ()
@@ -1009,6 +1012,7 @@ def plan_merge(
 
     # Handle home == new_domain atomic relocation + reverse pointer in old domain
     relocate_move: placement.Move | None = None
+    relocated_from: dict | None = None
     pointer_row: dict | None = None
     ledger_pointer: dict | None = None
     canonical_after_path = canonical.path
@@ -1022,6 +1026,13 @@ def plan_merge(
             raise MergeError(
                 f'home relocation target pillar {dest_pillar!r} not in domain {target_home_domain!r} taxonomy'
             )
+        old_pillar = canonical.fm.get('pillar')
+        old_stored_topic = levels.stored_topic(old_pillar, canonical.fm.get('topic'))
+        relocated_from = {
+            'domain': canonical.domain,
+            'pillar': old_pillar,
+            'topic': old_stored_topic,
+        }
         relocate_move = placement.Move(
             card_id=canonical_id,
             to_domain=target_home_domain,
@@ -1035,12 +1046,11 @@ def plan_merge(
             merged_card_stub, relocate_move, dest_pillars, only_placement_lines=False,
         )
         canonical_after_path = lay.card_path(target_home_domain, canonical.path.rsplit('/', 1)[1])
-        old_pillar = canonical.fm.get('pillar')
         if old_pillar:
             pointer_row = pointer_store.make_row(
                 canonical.domain, old_pillar, canonical_id,
                 at=now_iso, job_id=jid, merge_id=mid,
-                topic=levels.stored_topic(old_pillar, canonical.fm.get('topic')),
+                topic=old_stored_topic,
             )
             ledger_pointer = {'domain': canonical.domain, 'pillar': old_pillar, 'into': canonical_id}
         affected_domains.add(target_home_domain)
@@ -1095,17 +1105,22 @@ def plan_merge(
         'locator': str(src_block.get('locator') or ''),
     }
 
+    canonical_record = {
+        'id': canonical_id,
+        'domain': target_home_domain,
+        'digest_before': digest_before,
+        'digest_after': digest_after,
+    }
+    if relocated_from is not None:
+        canonical_record['relocated_from'] = relocated_from
+
     ledger_row = {
         'schema': SCHEMA,
         'merge_id': mid,
         'status': 'active',
         'at': now_iso,
         'job_id': jid,
-        'canonical': {
-            'id': canonical_id,
-            'digest_before': digest_before,
-            'digest_after': digest_after,
-        },
+        'canonical': canonical_record,
         'source': src_record,
         'origin': origin_dict,
         'ops': ops,
@@ -1193,7 +1208,15 @@ def verify_roundtrip(plan: MergePlan, *, title_of=None) -> None:
             raise RoundtripFailed(f'T1 roundtrip failed: external relink on {cid!r} did not restore byte-for-byte')
 
 
-def _registry_with_card(root: Path, snapshot: Snapshot, card_id: str, path: str, fm: Mapping) -> tuple[Change | None, dict]:
+def _registry_with_card(
+    root: Path,
+    snapshot: Snapshot,
+    card_id: str,
+    path: str,
+    fm: Mapping,
+    *,
+    canonical_reloc: tuple[str, str, str, str, str | None] | None = None,
+) -> tuple[Change | None, dict]:
     lay = snapshot.layout or layouts.of(root)
     reg_raw = read_bytes(root, lay.registry)
     if reg_raw is None:
@@ -1221,6 +1244,20 @@ def _registry_with_card(root: Path, snapshot: Snapshot, card_id: str, path: str,
             break
     if not replaced:
         notes.append(entry)
+    if canonical_reloc is not None:
+        c_id, c_path, c_dom, c_pil, c_top = canonical_reloc
+        for i, n in enumerate(notes):
+            if isinstance(n, dict) and n.get('id') == c_id:
+                updated_n = dict(n)
+                updated_n['path'] = c_path
+                updated_n['domain'] = c_dom
+                updated_n['pillar'] = c_pil
+                if c_top is None:
+                    updated_n.pop('topic', None)
+                else:
+                    updated_n['topic'] = c_top
+                notes[i] = updated_n
+                break
     after = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     if after == reg_raw:
         return None, data
@@ -1620,6 +1657,67 @@ def plan_unmerge(
             conflicts=conflicts,
         )
 
+    # 5b. Return canonical back to its pre-merge home if this merge relocated it (home == new_domain)
+    canonical_after_path = canonical.path
+    canonical_return_move: placement.Move | None = None
+    canonical_reloc_reg: tuple[str, str, str, str, str | None] | None = None
+    relocated_from = (active_row.get('canonical') or {}).get('relocated_from')
+    if isinstance(relocated_from, Mapping):
+        old_dom = relocated_from.get('domain')
+        if isinstance(old_dom, str) and old_dom and old_dom != canonical.domain:
+            old_pillars = pillars_of(snap, old_dom)
+            if not old_pillars:
+                warnings.append(
+                    f'canonical return domain {old_dom!r} has no pillars in current taxonomy; keeping canonical in {canonical.domain!r}'
+                )
+            else:
+                old_pil_raw = str(relocated_from.get('pillar') or '')
+                if old_pil_raw and old_pil_raw in old_pillars:
+                    ret_pillar = old_pil_raw
+                else:
+                    mapped_ret = placement.resolve_pillar(
+                        root, old_dom, old_pil_raw, card_id=canon_id, snapshot=snap,
+                    )
+                    if mapped_ret and mapped_ret in old_pillars:
+                        ret_pillar = mapped_ret
+                        warnings.append(
+                            f'remapped canonical return pillar {old_pil_raw!r} -> {mapped_ret!r} in {old_dom}'
+                        )
+                    else:
+                        ret_pillar = next(iter(old_pillars))
+                        warnings.append(
+                            f'could not trace canonical return pillar {old_pil_raw!r} in {old_dom}; fell back to {ret_pillar!r}'
+                        )
+                old_top_raw = relocated_from.get('topic')
+                if levels.is_flat(old_pillars[ret_pillar]):
+                    ret_topic = None
+                else:
+                    valid_topics = list(old_pillars[ret_pillar].get('topics') or ())
+                    ret_topic = old_top_raw if old_top_raw in valid_topics else (valid_topics[0] if valid_topics else None)
+                canonical_return_move = placement.Move(
+                    card_id=canon_id,
+                    to_domain=old_dom,
+                    to_pillar=ret_pillar,
+                    to_topic=ret_topic,
+                )
+                fm_inv, body_inv = parse_note(canon_after_bytes)
+                inv_stub = replace(canonical, raw=canon_after_bytes, fm=fm_inv, body=body_inv)
+                canon_after_bytes, _, _ = placement._relocated_card_bytes(
+                    inv_stub, canonical_return_move, old_pillars, only_placement_lines=False,
+                )
+                canonical_after_path = lay.card_path(old_dom, canonical.path.rsplit('/', 1)[1])
+                if read_bytes(root, canonical_after_path) is not None:
+                    raise UnmergeOccupiedError(
+                        f'canonical return path already exists on disk: {canonical_after_path}'
+                    )
+                canonical_reloc_reg = (
+                    canon_id,
+                    canonical_after_path,
+                    old_dom,
+                    ret_pillar,
+                    levels.stored_topic(ret_pillar, ret_topic),
+                )
+
     # 6. Re-render origin via current cards.render_card() with live relation/wikilink titles (never raw frozen bytes!)
 
     live_rels_fm: list[dict] = []
@@ -1731,9 +1829,13 @@ def plan_unmerge(
     )
     for p_dom, _, _ in remove_ptrs:
         affected_domains.add(p_dom)
+    if canonical_return_move is not None:
+        affected_domains.add(canonical_return_move.to_domain)
 
-    # 8. Registry update restoring origin entry
-    reg_change, _ = _registry_with_card(root, snap, origin_id, origin_path, restored_meta)
+    # 8. Registry update restoring origin entry (and canonical's returned home when relocated)
+    reg_change, _ = _registry_with_card(
+        root, snap, origin_id, origin_path, restored_meta, canonical_reloc=canonical_reloc_reg,
+    )
 
     tombstone = {
         'schema': SCHEMA,
@@ -1750,6 +1852,8 @@ def plan_unmerge(
         canonical_path=canonical.path,
         canonical_before_sha=canonical.sha256,
         canonical_after_bytes=canon_after_bytes,
+        canonical_after_path=canonical_after_path,
+        canonical_return_move=canonical_return_move,
         origin_id=origin_id,
         origin_domain=origin_domain,
         origin_pillar=resolved_pillar,
@@ -1810,7 +1914,10 @@ def unmerge(
     effective_job_id = job_id or f'unmerge-{merge_id}'
 
     extra_changes: list[Change] = []
-    if uplan.canonical_after_bytes != snap.cards[uplan.canonical_id].raw:
+    if uplan.canonical_return_move is not None:
+        # Combine placement return move with inverted canonical body in the same atomic transaction
+        extra_changes.append(Change(uplan.canonical_after_path, None, uplan.canonical_after_bytes))
+    elif uplan.canonical_after_bytes != snap.cards[uplan.canonical_id].raw:
         extra_changes.append(Change(uplan.canonical_path, uplan.canonical_before_sha, uplan.canonical_after_bytes))
     extra_changes.append(Change(uplan.origin_path, None, uplan.origin_render_bytes))
     for _, (rpath, rbefore, rafter) in sorted(uplan.relink_updates.items()):
@@ -1820,6 +1927,7 @@ def unmerge(
     extra_changes.append(append_ledger_change(root, [uplan.tombstone]))
 
     pplan = placement.PlacementPlan(
+        moves=(uplan.canonical_return_move,) if uplan.canonical_return_move is not None else (),
         remove_pointers=uplan.remove_pointers,
         reason=f'unmerge {merge_id}: restore {uplan.origin_id} from {uplan.canonical_id}',
         rebuild_entries=True,
@@ -1828,7 +1936,8 @@ def unmerge(
     )
     pres = placement.apply(
         root, pplan, job_id=effective_job_id, extra_changes=extra_changes,
-        check_invariants=True, dry_run=not apply, snapshot=snap, record_log=False,
+        check_invariants=True, dry_run=not apply, snapshot=snap,
+        record_log=bool(uplan.canonical_return_move is not None),
     )
 
     review_migrated = False
@@ -1837,6 +1946,17 @@ def unmerge(
             root, uplan.canonical_id, uplan.origin_id,
             domain=uplan.origin_domain, merge_id=merge_id, now=now,
         )
+
+    returned_info = (
+        {
+            'domain': uplan.canonical_return_move.to_domain,
+            'pillar': uplan.canonical_return_move.to_pillar,
+            'topic': uplan.canonical_return_move.to_topic,
+            'path': uplan.canonical_after_path,
+        }
+        if uplan.canonical_return_move is not None
+        else None
+    )
 
     return UnmergeResult(
         status='applied' if apply else 'planned',
@@ -1848,6 +1968,7 @@ def unmerge(
         origin_pillar=uplan.origin_pillar,
         origin_path=uplan.origin_path,
         origin_status=uplan.origin_status,
+        canonical_returned_to=returned_info,
         pillar_remapped=uplan.pillar_remapped,
         pillar_fallback=uplan.pillar_fallback,
         conflicts_kept=uplan.conflicts,

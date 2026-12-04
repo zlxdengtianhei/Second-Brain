@@ -383,6 +383,38 @@ def _unclassified_cards(snapshot: Snapshot) -> set[str]:
     return bad
 
 
+def _registry_drift_cards(snapshot: Snapshot) -> set[str]:
+    """Return card ids whose ``notes_registry.json`` entry already disagrees with card frontmatter."""
+    drifted: set[str] = set()
+    reg = snapshot.registry if isinstance(snapshot.registry, dict) else {}
+    notes = reg.get('notes') if isinstance(reg.get('notes'), list) else None
+    if not notes:
+        return drifted
+    reg_by_id = {n['id']: n for n in notes if isinstance(n, dict) and isinstance(n.get('id'), str)}
+    for cid, card in snapshot.cards.items():
+        note = reg_by_id.get(cid)
+        if note is None:
+            continue
+        if ('domain' in note and note['domain'] != card.domain) or (
+            'path' in note and note['path'] != card.path
+        ) or ('pillar' in note and note['pillar'] != card.fm.get('pillar')):
+            drifted.add(cid)
+            continue
+        stored_topic = levels.stored_topic(card.fm.get('pillar'), card.fm.get('topic'))
+        if 'topic' in note and stored_topic is not None and note['topic'] != stored_topic:
+            drifted.add(cid)
+    return drifted
+
+
+def baseline_exemptions(snapshot: Snapshot, *, root: Path | None = None) -> tuple[set[str], set[tuple[str, str]], set[str]]:
+    """Pre-existing vault issues before a transaction: ``(unclassified, dangling_links, registry_drift)``."""
+    return (
+        _unclassified_cards(snapshot),
+        set(_dangling_wikilinks(snapshot, root=root)),
+        _registry_drift_cards(snapshot),
+    )
+
+
 def verify_invariants(
     snapshot: Snapshot,
     pointer_rows: Sequence[dict] | None = None,
@@ -393,6 +425,7 @@ def verify_invariants(
     kept_pillars: Iterable[tuple[str, str]] = (),
     allowed_unclassified: Iterable[str] = (),
     allowed_dangling_links: Iterable[tuple[str, str]] = (),
+    allowed_registry_drift: Iterable[str] = (),
     projection=None,
     root: Path | None = None,
     removed_pages: Sequence[str] = (),
@@ -408,6 +441,7 @@ def verify_invariants(
     )
     allowed_uncls = set(allowed_unclassified)
     allowed_links = set(allowed_dangling_links)
+    allowed_drift = set(allowed_registry_drift)
     kept_set = set(kept_pillars)
 
     # -- I1: Card conservation, content_digest invariance, unclassified == 0 --
@@ -453,6 +487,8 @@ def verify_invariants(
     if notes:
         reg_by_id = {n['id']: n for n in notes if isinstance(n, dict) and isinstance(n.get('id'), str)}
         for cid, card in sorted(snapshot.cards.items()):
+            if cid in allowed_drift:
+                continue
             note = reg_by_id.get(cid)
             if note is None:
                 continue
@@ -747,6 +783,7 @@ def _stage(
     before_digests = {cid: cardfmt.content_digest(c.raw) for cid, c in snap.cards.items() if c.raw}
     before_unclassified = _unclassified_cards(snap) if not p.strict_invariants else set()
     before_dangling = set(_dangling_wikilinks(snap, root=root)) if not p.strict_invariants else set()
+    before_drift = _registry_drift_cards(snap) if not p.strict_invariants else set()
 
     catalog_after = p.catalog_override if p.catalog_override is not None else snap.catalog
     updated_taxonomies = _apply_taxonomy_edits(snap, p, catalog_after)
@@ -826,6 +863,7 @@ def _stage(
         notes = data.get('notes') if isinstance(data, dict) else None
         if isinstance(notes, list):
             index = {n['id']: i for i, n in enumerate(notes) if isinstance(n, dict) and isinstance(n.get('id'), str)}
+            reg_changed = False
             for move in p.moves:
                 idx = index.get(move.card_id)
                 if idx is None:
@@ -840,12 +878,15 @@ def _stage(
                     note['pillar'] = new_card.fm.get('pillar')
                 if stored_topic is None:
                     note.pop('topic', None)
-                elif 'topic' in note:
+                elif 'topic' in note or 'pillar' in note or move.to_domain == snap.cards[move.card_id].domain:
                     note['topic'] = stored_topic
-                notes[idx] = note
-            reg_bytes = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-            if reg_bytes != registry_raw:
-                changes.append(Change(lay.registry, digest(registry_raw), reg_bytes))
+                if note != notes[idx]:
+                    notes[idx] = note
+                    reg_changed = True
+            if reg_changed:
+                reg_bytes = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+                if reg_bytes != registry_raw:
+                    changes.append(Change(lay.registry, digest(registry_raw), reg_bytes))
             registry_after_dict = data
 
     # 5. pointers.jsonl synchronization (explicit PointerMove + pillar_map auto-remap + self-pointer cleanup)
@@ -1053,6 +1094,8 @@ def _stage(
         # Only enforce I6 on pillars explicitly marked as touched_pillars in the plan (e.g. regroup)
         i6_pillars = set(p.touched_pillars)
         full_proj = projection if p.rebuild_all_mocs else build_mocs(projected, pointers=next_ptrs)
+        touched_ids = {m.card_id for m in p.moves} | extra_card_ids
+        allowed_drift = before_drift - touched_ids
         violations = verify_invariants(
             projected,
             next_ptrs,
@@ -1062,6 +1105,7 @@ def _stage(
             kept_pillars=kept_pillars,
             allowed_unclassified=before_unclassified,
             allowed_dangling_links=before_dangling,
+            allowed_registry_drift=allowed_drift,
             projection=full_proj,
             root=root,
             removed_pages=removed_page_paths,
@@ -1200,4 +1244,36 @@ def apply(
     )
     for hook in list(_RELOCATE_HOOKS):
         hook(root, result)
+    return result
+
+
+def notify_relocated(
+    root: Path,
+    *,
+    job_id: str,
+    moves: Sequence[dict] = (),
+    pointer_moves: Sequence[dict] = (),
+    removed_self_pointers: Sequence[dict] = (),
+    paths: Sequence[str] = (),
+    log_entry: dict | None = None,
+) -> PlacementResult:
+    """Invoke registered ``_RELOCATE_HOOKS`` for transactions that committed relocations outside ``placement.apply``."""
+    result = PlacementResult(
+        status='applied',
+        job_id=job_id,
+        changed_files=len(paths),
+        paths=tuple(paths),
+        moves=tuple(moves),
+        pointer_moves=tuple(pointer_moves),
+        removed_self_pointers=tuple(removed_self_pointers),
+        pillar_map={},
+        pages_written=0,
+        pages_removed=(),
+        entry_pages_written=(),
+        projection_metrics={},
+        projection_issues=(),
+        log_entry=log_entry,
+    )
+    for hook in list(_RELOCATE_HOOKS):
+        hook(Path(root), result)
     return result

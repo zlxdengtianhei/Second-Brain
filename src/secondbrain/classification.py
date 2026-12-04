@@ -312,7 +312,7 @@ def snapshot_checks(snapshot: Snapshot, changes: list[Change]) -> dict:
 
 
 def apply(root: Path, job_id: str) -> dict:
-    from .moc import build_mocs
+    from . import levels, placement
     state = jobs.load(root, job_id)
     if state['kind'] != 'classification':
         raise ValueError('This job is not a classification job')
@@ -332,17 +332,42 @@ def apply(root: Path, job_id: str) -> dict:
     if not changes:
         return jobs.update(root, job_id, status='needs_revision' if pending else 'applied', pending=pending,
                            applied_paths=[], classified_count=0)
-    affected = {snapshot.cards[r['id']].domain for r in rows if r['id'] not in {x['id'] for x in pending}}
-    projection = build_mocs(projected, affected_domains=affected)
-    changes.extend(projection_changes(root, projection))
-    from .projections import current_day, entry_projection, planned_paths
-    written, removed = planned_paths(changes)
-    changes.extend(projection_changes(root, entry_projection(projected, current_day(), final_paths=written,
-                                                             removed_paths=removed)))
-    return jobs.finish_transaction(root, job_id,
-        {'status': 'partial' if pending else 'applied', 'pending': pending,
-         'classified_count': len([c for c in changes if snapshot.layout.is_card(c.relative_path)]),
-         'projection_metrics': projection.metrics}, changes, checks=snapshot_checks(snapshot, changes))
+    changed_paths = {c.relative_path for c in changes}
+    moves = []
+    affected = set()
+    for cid, card in projected.cards.items():
+        if card.path not in changed_paths:
+            continue
+        affected.add(card.domain)
+        moves.append(placement.Move(
+            card_id=cid,
+            to_domain=card.domain,
+            to_pillar=card.fm['pillar'],
+            to_topic=levels.stored_topic(card.fm['pillar'], card.fm.get('topic')),
+        ))
+    pplan = placement.PlacementPlan(
+        moves=tuple(moves),
+        reason='classification repair' if packet.get('repair_invalid') else 'classification apply',
+        rebuild_entries=True,
+        rebuild_all_mocs=False,
+        review_page_mode='none',
+        affected_domains=tuple(sorted(affected)),
+    )
+    pres = placement.apply(
+        root,
+        pplan,
+        job_id=job_id,
+        extra_changes=changes,
+        check_invariants=True,
+        snapshot=snapshot,
+        record_log=bool(packet.get('repair_invalid')),
+        finish_job_update={
+            'status': 'partial' if pending else 'applied',
+            'pending': pending,
+            'classified_count': len(moves),
+        },
+    )
+    return pres.job_state or jobs.load(root, job_id)
 
 
 def reviewed_rows_with_repairs(root: Path, job_id: str, *, _depth: int = 0) -> list[dict]:

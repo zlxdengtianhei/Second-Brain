@@ -599,8 +599,13 @@ def _validate_moves(rows: list[dict], lay) -> None:
 
 def _is_atomic_merge_move(rows: list[dict], lay, old_fm: dict, new_fm: dict,
                           old_raw: bytes, new_raw: bytes, old_domain: str | None, new_domain: str | None) -> bool:
-    """Allow a cross-domain card move that also merges content in the same atomic transaction
-    when a matching active ``merge_ledger`` entry is appended in the same journal."""
+    """Allow a cross-domain card move that also modifies content in the same atomic transaction when
+    authorized by newly appended ``merge_ledger`` rows in the same journal:
+
+    - forward atomic merge + home relocation (single or chained multi-slug merge on ``cid``), or
+    - backward ``unmerge`` return relocation (an ``unmerged`` tombstone whose active row moved ``cid``
+      from ``new_domain``).
+    """
     cid = old_fm.get('id')
     if not cid or new_fm.get('id') != cid:
         return False
@@ -612,22 +617,69 @@ def _is_atomic_merge_move(rows: list[dict], lay, old_fm: dict, new_fm: dict,
     from . import cards as cardfmt
     before_dig = cardfmt.content_digest(old_raw)
     after_dig = cardfmt.content_digest(new_raw)
+    before_ledger = _unb64(ledger_row['before']) if ledger_row.get('before') is not None else b''
     raw_ledger = _unb64(ledger_row['after']) or b''
-    for line in raw_ledger.decode('utf-8', errors='replace').splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get('status') != 'active':
-            continue
-        canon = entry.get('canonical')
-        if (isinstance(canon, dict) and canon.get('id') == cid
-                and canon.get('digest_before') == before_dig
-                and canon.get('digest_after') == after_dig):
-            return True
+    if before_ledger and not raw_ledger.startswith(before_ledger):
+        return False
+    tail_bytes = raw_ledger[len(before_ledger):]
+
+    def _parse_jsonl(blob: bytes) -> list[dict]:
+        out: list[dict] = []
+        for line in blob.decode('utf-8', errors='replace').splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                out.append(entry)
+        return out
+
+    all_entries = _parse_jsonl(raw_ledger)
+    appended_entries = _parse_jsonl(tail_bytes)
+    if not appended_entries:
+        return False
+
+    # 1. Forward atomic merge + home relocation (exact single-row or chained multi-slug merge)
+    appended_active_for_cid = [
+        e for e in appended_entries
+        if e.get('status') == 'active'
+        and isinstance(e.get('canonical'), dict)
+        and e['canonical'].get('id') == cid
+    ]
+    if appended_active_for_cid:
+        first_canon = appended_active_for_cid[0]['canonical']
+        if first_canon.get('digest_before') == before_dig:
+            # Exact single-row digest match
+            if any(e['canonical'].get('digest_after') == after_dig for e in appended_active_for_cid):
+                return True
+            # Chained multi-slug merge or merge + inverse edges with explicit relocated_from
+            for e in appended_active_for_cid:
+                canon = e['canonical']
+                reloc_from = canon.get('relocated_from')
+                if (isinstance(reloc_from, dict)
+                        and reloc_from.get('domain') == old_domain
+                        and canon.get('domain') == new_domain):
+                    return True
+
+    # 2. Backward unmerge return move authorized by a newly appended unmerged tombstone
+    unmerged_ids = {
+        e.get('merge_id') for e in appended_entries
+        if e.get('status') == 'unmerged' and isinstance(e.get('merge_id'), str)
+    }
+    if unmerged_ids:
+        for e in all_entries:
+            if e.get('status') != 'active' or e.get('merge_id') not in unmerged_ids:
+                continue
+            canon = e.get('canonical')
+            if not isinstance(canon, dict) or canon.get('id') != cid:
+                continue
+            reloc_from = canon.get('relocated_from')
+            if isinstance(reloc_from, dict) and reloc_from.get('domain') == new_domain:
+                return True
+
     return False
 
 

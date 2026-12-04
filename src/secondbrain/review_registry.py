@@ -1170,7 +1170,13 @@ def build_queue(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, 
         cand_metas = [m for _, m, _ in new_pool_by_scope]
         other_map = {m.id: ot for _, m, ot in new_pool_by_scope}
         ordered, breaks = learning_order(cand_metas)
-        new_today = sum(1 for card, day in result.first_day.items() if day == today and card in known)
+        if result.first_day_scoped:
+            new_today = len({
+                card for (dom, card), day in result.first_day_scoped.items()
+                if day == today and card in known and (dom == scope or dom == "")
+            })
+        else:
+            new_today = sum(1 for card, day in result.first_day.items() if day == today and card in known)
         quota = max(0, eff_new_per_day - new_today)
         chosen_new = ordered[:quota]
         final_due = [{"meta": m, "scope_domain": sc, "other_domains_today": ot} for _, _, sc, m, ot in due_entries]

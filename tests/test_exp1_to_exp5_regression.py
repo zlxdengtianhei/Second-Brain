@@ -414,3 +414,219 @@ def test_all_eight_legacy_compatibilities_are_retired_in_src():
     assert 'items' in ingest.REJUDGE_SCHEMA['properties']
     assert md_files  # prompts directory intact
     assert hits == [], f'Retired legacy residues found: {hits}'
+
+
+# ---------------------------------------------------------------------------
+# Judge Regression Probes: P3 (self-pointer + hooks), P6A (multi-card extends), P6B (same + home=new)
+# ---------------------------------------------------------------------------
+def _make_ingest_judge_vault(tmp_path: Path, monkeypatch):
+    from tests.ingest_helpers import build_ingest_vault
+    from tests.helpers import EXISTING
+    from tests.test_cross_domain_bridge import add_strong_bridge_type
+    from tests.test_ingest import settings
+    monkeypatch.setenv('SECONDBRAIN_STATE_DIR', str(tmp_path / 'state'))
+    root = add_strong_bridge_type(build_ingest_vault(tmp_path / 'vault'))
+    path = next((root / '10_Knowledge').rglob(f'{EXISTING}.md'))
+    head = path.read_bytes().decode('utf-8').split('\n---\n', 1)[0] + '\n---\n'
+    body = ('## 本质\n已有卡正文，保持逐字不动。\n\n## 命题\n- P1. 已有卡的第一条命题。\n\n'
+            '## 相关\n暂无。\n\n## 复习卡\n已有卡问？::已有卡答。\n')
+    path.write_bytes((head + body).encode('utf-8'))
+    settings(chunk_chars=1000)
+    return root
+
+
+def test_judge_probe_p3_ingest_home_new_domain_cleans_self_pointer_and_runs_hooks(tmp_path, monkeypatch):
+    """Blocker #1 / Probe P3: ingest home==new_domain removes pre-existing pointer, passes I1-I7, runs hooks."""
+    from secondbrain import pointers as pointer_store, store
+    from secondbrain.executors import FakeExecutor
+    from tests.ingest_helpers import SOURCE_NAME, keep_all, with_diagrams, CARDS
+    from tests.helpers import EXISTING
+    from tests.test_cross_domain_bridge import OTHER_DOMAIN, OTHER_PILLAR, OTHER_TOPIC, ORDER_QUOTE, is_source_check_task
+    from tests.test_invariants import SOURCE
+
+    root = _make_ingest_judge_vault(tmp_path, monkeypatch)
+    # Pre-seed an existing pointer in OTHER_DOMAIN pointing to EXISTING
+    pre_ptr = pointer_store.make_row(OTHER_DOMAIN, OTHER_PILLAR, EXISTING, at='2026-12-01T00:00:00+00:00', job_id='pre-ptr')
+    store.apply_changes(root, 'pre-ptr', [pointer_store.change(root, [pre_ptr])])
+
+    hook_calls = []
+    def _spy(r, res):
+        hook_calls.append((Path(r), res))
+    placement._RELOCATE_HOOKS.append(_spy)
+    try:
+        (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+        pebble = {**CARDS['queue-order'], 'slug': 'pebble-order', 'title': 'Pebble order in a pebble queue',
+                  'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
+                  'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'extends existing'}],
+                  'source_quotes': [ORDER_QUOTE], 'propositions': ['Pebbles keep arrival order.']}
+
+        def producer(task):
+            text = task.packet['chunk']['text']
+            if ORDER_QUOTE in text:
+                return {'cards': [pebble], 'new_topics': [], 'coverage': [
+                    {'source_quote': ORDER_QUOTE, 'disposition': 'card', 'cards': [pebble['slug']], 'reason': 'r'},
+                    {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+            return {'cards': [], 'new_topics': [], 'coverage': [
+                {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+
+        def reviewer(task):
+            if is_source_check_task(task):
+                return keep_all(task.packet)
+            return {'cards': [{'slug': 'pebble-order', 'decision': 'accept', 'overlap': 'extends',
+                               'with': [EXISTING], 'home': OTHER_DOMAIN, 'home_reason': 'new domain is true home',
+                               'reason': 'new domain owns the concept'}],
+                    'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+        job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
+        final = ingest.advance(root, job['job_id'],
+                               producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
+                               reviewer=FakeExecutor('claude-test', responder=reviewer))
+        assert final['status'] == 'applied'
+
+        snap_after = vault.read_snapshot(root)
+        ptrs_after = pointer_store.load(root)
+        assert snap_after.cards[EXISTING].domain == OTHER_DOMAIN
+        assert not any(p['domain'] == OTHER_DOMAIN and p['into'] == EXISTING for p in ptrs_after)
+        assert any(p['domain'] == 'attention' and p['into'] == EXISTING for p in ptrs_after)
+        assert placement.verify_invariants(snap_after, ptrs_after, root=root) == []
+        log_rows = [json.loads(l) for l in (root / '_data/secondbrain/placement_log.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+        assert any(r.get('removed_self_pointers') and r.get('moves') for r in log_rows)
+        assert len(hook_calls) == 1
+        assert hook_calls[0][1].removed_self_pointers
+    finally:
+        placement._RELOCATE_HOOKS.remove(_spy)
+
+
+def test_judge_probe_p6a_multi_card_extends_same_target_unmerge_zero_loss(tmp_path, monkeypatch):
+    """Blocker #3 / Probe P6A: 2 cards from same source both extend EXISTING -> 2 ledger rows -> unmerge loses 0."""
+    from secondbrain import pointers as pointer_store
+    from secondbrain.executors import FakeExecutor
+    from tests.ingest_helpers import SOURCE_NAME, keep_all, with_diagrams, CARDS
+    from tests.helpers import DOMAIN, EXISTING, PILLAR, TOPIC
+    from tests.test_cross_domain_bridge import ORDER_QUOTE, is_source_check_task
+    from tests.test_invariants import SOURCE
+
+    root = _make_ingest_judge_vault(tmp_path, monkeypatch)
+    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+    q1 = CARDS['lantern-queue']['source_quotes'][0]
+    q2 = CARDS['queue-order']['source_quotes'][0]
+    c1 = {**CARDS['lantern-queue'], 'slug': 'lantern-queue', 'title': '灯笼有界队列',
+          'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC,
+          'propositions': ['灯笼队列用有界环形缓冲区施加背压。'],
+          'flashcards': [{'q': '灯笼队列如何施加背压？', 'a': '用有界环形缓冲区。'}],
+          'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'extends existing'}],
+          'source_quotes': [q1]}
+    c2 = {**CARDS['queue-order'], 'slug': 'queue-order', 'title': '队列保序公平性',
+          'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC,
+          'propositions': ['队列保序在多生产者间强制严格 FIFO 公平。'],
+          'flashcards': [{'q': '队列保序如何保障公平？', 'a': '强制严格 FIFO 顺序。'}],
+          'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'extends existing'}],
+          'source_quotes': [q2]}
+
+    def producer(task):
+        text = task.packet['chunk']['text']
+        cards_out = []
+        cov = []
+        if q1 in text:
+            cards_out.append(c1)
+            cov.append({'source_quote': q1, 'disposition': 'card', 'cards': ['lantern-queue'], 'reason': 'r1'})
+        if q2 in text:
+            cards_out.append(c2)
+            cov.append({'source_quote': q2, 'disposition': 'card', 'cards': ['queue-order'], 'reason': 'r2'})
+        if not cov:
+            cov.append({'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'})
+        return {'cards': cards_out, 'new_topics': [], 'coverage': cov}
+
+    def reviewer(task):
+        if is_source_check_task(task):
+            return keep_all(task.packet)
+        cand_slugs = [c['slug'] for c in task.packet['candidate']['cards']]
+        return {'cards': [
+            {'slug': s, 'decision': 'accept', 'overlap': 'extends', 'with': [EXISTING], 'reason': f'ext {s}'}
+            for s in cand_slugs
+        ], 'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+    job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
+    final = ingest.advance(root, job['job_id'],
+                           producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
+                           reviewer=FakeExecutor('claude-test', responder=reviewer))
+    assert final['status'] == 'applied'
+
+    active_rows = merge.active_merges(root)
+    assert len(active_rows) == 2
+    assert {r['origin']['title'] for r in active_rows} == {'灯笼有界队列', '队列保序公平性'}
+
+    # Unmerge BOTH rows sequentially in reverse order -> 100% conservation, ZERO loss!
+    for row in reversed(active_rows):
+        ures = merge.unmerge(root, row['merge_id'], apply=True)
+        assert ures.status == 'applied'
+
+    snap_after = vault.read_snapshot(root)
+    assert merge.active_merges(root) == []
+    restored_by_title = {c.title: c for c in snap_after.cards.values()}
+    assert '灯笼有界队列' in restored_by_title
+    assert '队列保序公平性' in restored_by_title
+    assert '有界环形缓冲区' in restored_by_title['灯笼有界队列'].body
+    assert '灯笼队列如何施加背压' in restored_by_title['灯笼有界队列'].body
+    assert '严格 FIFO 公平' in restored_by_title['队列保序公平性'].body
+    assert '队列保序如何保障公平' in restored_by_title['队列保序公平性'].body
+    assert '有界环形缓冲区' not in snap_after.cards[EXISTING].body
+    assert '严格 FIFO 公平' not in snap_after.cards[EXISTING].body
+    assert '已有卡的第一条命题' in snap_after.cards[EXISTING].body
+    assert placement.verify_invariants(snap_after, pointer_store.load(root), root=root) == []
+
+
+def test_judge_probe_p6b_cross_domain_same_home_new_domain_relocates_canonical(tmp_path, monkeypatch):
+    """Non-Blocker #1 / Probe P6B: cross-domain same with home==new_domain moves canonical cleanly."""
+    from secondbrain import pointers as pointer_store, store
+    from secondbrain.executors import FakeExecutor
+    from tests.ingest_helpers import SOURCE_NAME, with_diagrams, CARDS
+    from tests.helpers import EXISTING
+    from tests.test_cross_domain_bridge import OTHER_DOMAIN, OTHER_PILLAR, OTHER_TOPIC, ORDER_QUOTE
+    from tests.test_invariants import SOURCE
+
+    root = _make_ingest_judge_vault(tmp_path, monkeypatch)
+    # Pre-seed a pointer in OTHER_DOMAIN to prove self-pointer cleanup also triggers on same+home relocation
+    pre_ptr = pointer_store.make_row(OTHER_DOMAIN, OTHER_PILLAR, EXISTING, at='2026-12-01T00:00:00+00:00', job_id='pre-same')
+    store.apply_changes(root, 'pre-same', [pointer_store.change(root, [pre_ptr])])
+
+    hook_calls = []
+    def _spy(r, res):
+        hook_calls.append((Path(r), res))
+    placement._RELOCATE_HOOKS.append(_spy)
+    try:
+        (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+        pebble = {**CARDS['queue-order'], 'slug': 'same-pebble', 'title': 'Same pebble concept',
+                  'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
+                  'relations': [], 'source_quotes': [ORDER_QUOTE], 'propositions': ['Pebbles keep arrival order.']}
+
+        def producer(task):
+            text = task.packet['chunk']['text']
+            if ORDER_QUOTE in text:
+                return {'cards': [pebble], 'new_topics': [], 'coverage': [
+                    {'source_quote': ORDER_QUOTE, 'disposition': 'card', 'cards': [pebble['slug']], 'reason': 'r'},
+                    {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+            return {'cards': [], 'new_topics': [], 'coverage': [
+                {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+
+        def reviewer(task):
+            return {'cards': [{'slug': 'same-pebble', 'decision': 'accept', 'overlap': 'same',
+                               'with': [EXISTING], 'home': OTHER_DOMAIN, 'home_reason': 'new domain is canonical home',
+                               'reason': 'same concept across domains with home in new domain'}],
+                    'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+        job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
+        final = ingest.advance(root, job['job_id'],
+                               producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
+                               reviewer=FakeExecutor('claude-test', responder=reviewer))
+        assert final['status'] == 'applied'
+
+        snap_after = vault.read_snapshot(root)
+        ptrs_after = pointer_store.load(root)
+        assert snap_after.cards[EXISTING].domain == OTHER_DOMAIN
+        assert not any(p['domain'] == OTHER_DOMAIN and p['into'] == EXISTING for p in ptrs_after)
+        assert any(p['domain'] == 'attention' and p['into'] == EXISTING for p in ptrs_after)
+        assert placement.verify_invariants(snap_after, ptrs_after, root=root) == []
+        assert len(hook_calls) == 1
+    finally:
+        placement._RELOCATE_HOOKS.remove(_spy)

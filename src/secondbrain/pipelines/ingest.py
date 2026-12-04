@@ -3113,7 +3113,7 @@ def apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> dic
 
 
 def _apply_registry_relocations(registry_notes: list, updates: dict) -> None:
-    """Update ``notes_registry.json`` rows in place for canonical cards relocated atomically during merge."""
+    """Update ``notes_registry.json`` rows in place for canonical cards relocated atomically during ingest."""
     for note in registry_notes:
         if isinstance(note, dict) and note.get('id') in updates:
             upd = updates[note['id']]
@@ -3124,6 +3124,172 @@ def _apply_registry_relocations(registry_notes: list, updates: dict) -> None:
                 note.pop('topic', None)
             else:
                 note['topic'] = upd['topic']
+
+
+def _norm_tokens(text: str) -> set[str]:
+    norm = ' '.join(str(text or '').lower().split())
+    return set(re.findall(r'[\w\u4e00-\u9fff]+', norm))
+
+
+def _attribute_patch_to_slugs(
+    slugs: list[str],
+    repeat_cards: dict,
+    fix,
+    add: list[str],
+    swaps: dict[int, str],
+    add_f: list[dict],
+) -> dict[str, tuple[list[str], dict[int, str], list[dict]]]:
+    """Partition combined ``add`` propositions, ``swaps``, and ``add_f`` flashcards across ``slugs``."""
+    if len(slugs) <= 1:
+        lead = slugs[0]
+        return {lead: (list(add), dict(swaps), list(add_f))}
+
+    prop_texts: dict[str, list[str]] = {}
+    prop_tokens: dict[str, list[set[str]]] = {}
+    fc_pairs: dict[str, list[tuple[str, str]]] = {}
+    fc_tokens: dict[str, list[set[str]]] = {}
+    for s in slugs:
+        c = repeat_cards[s]
+        p_list = [' '.join(fix(p).split()) for p in (c.get('propositions') or [])]
+        prop_texts[s] = p_list
+        prop_tokens[s] = [_norm_tokens(p) for p in p_list]
+        f_list = []
+        ft_list = []
+        for fc in (c.get('flashcards') or []):
+            if isinstance(fc, dict):
+                rf = _relinked_qa(fc, fix)
+                q = ' '.join(str(rf.get('q') or '').split())
+                a = ' '.join(str(rf.get('a') or '').split())
+                f_list.append((q, a))
+                ft_list.append(_norm_tokens(f'{q} {a}'))
+        fc_pairs[s] = f_list
+        fc_tokens[s] = ft_list
+
+    def _pick_for_prop(text: str) -> str:
+        norm = ' '.join(str(text or '').split())
+        for s in slugs:
+            if norm in prop_texts[s]:
+                return s
+        toks = _norm_tokens(norm)
+        best_s, best_score = slugs[0], 0.0
+        for s in slugs:
+            for cand in prop_tokens[s]:
+                if not cand or not toks:
+                    continue
+                score = len(toks & cand) / max(1, len(toks | cand))
+                if score > best_score:
+                    best_s, best_score = s, score
+        return best_s
+
+    def _pick_for_fc(fc: dict) -> str:
+        q = ' '.join(str(fc.get('q') or '').split())
+        a = ' '.join(str(fc.get('a') or '').split())
+        for s in slugs:
+            if (q, a) in fc_pairs[s]:
+                return s
+        for s in slugs:
+            if any(pq == q for pq, _ in fc_pairs[s]):
+                return s
+        toks = _norm_tokens(f'{q} {a}')
+        best_s, best_score = slugs[0], 0.0
+        for s in slugs:
+            for cand in fc_tokens[s]:
+                if not cand or not toks:
+                    continue
+                score = len(toks & cand) / max(1, len(toks | cand))
+                if score > best_score:
+                    best_s, best_score = s, score
+        return best_s
+
+    add_by: dict[str, list[str]] = {s: [] for s in slugs}
+    swaps_by: dict[str, dict[int, str]] = {s: {} for s in slugs}
+    fcs_by: dict[str, list[dict]] = {s: [] for s in slugs}
+    for p in add:
+        add_by[_pick_for_prop(p)].append(p)
+    for n, by in swaps.items():
+        swaps_by[_pick_for_prop(by)][n] = by
+    for fc in add_f:
+        fcs_by[_pick_for_fc(fc)].append(fc)
+    return {s: (add_by[s], swaps_by[s], fcs_by[s]) for s in slugs}
+
+
+def _strip_self_pointers(rows: list[dict], final_cards: dict) -> tuple[list[dict], list[dict]]:
+    """Drop pointers whose target card now resides in the pointer's own domain (prevents I3_pointer_self)."""
+    clean: list[dict] = []
+    removed: list[dict] = []
+    for row in rows:
+        r_dom = row.get('domain')
+        r_into = row.get('into')
+        target_card = final_cards.get(r_into) if isinstance(r_into, str) else None
+        if target_card is not None and target_card.domain == r_dom:
+            removed.append({'domain': r_dom, 'pillar': row.get('pillar'), 'into': r_into})
+            continue
+        clean.append(row)
+    return clean, removed
+
+
+def _stage_same_home_relocation(
+    root: Path,
+    snapshot,
+    lay,
+    cid: str,
+    canonical,
+    place: dict,
+    changes: list[Change],
+    updated: dict,
+    relocated_registry_updates: dict,
+    relocated_log_moves: list[dict],
+) -> tuple[str, str | None, str | None]:
+    """Relocate ``canonical`` to ``place`` for a cross-domain ``same`` decision with ``home == new_domain``."""
+    from .. import placement as placement_mod
+    dest_domain = place['domain']
+    dest_pillar = place['pillar']
+    dest_topic = place.get('topic')
+    dest_pillars = pillars_of(snapshot, dest_domain)
+    if dest_pillar not in dest_pillars:
+        raise Conflict(f'{cid}: home relocation target pillar {dest_pillar!r} is not in domain {dest_domain!r} taxonomy')
+    old_domain = canonical.domain
+    old_pillar = canonical.fm.get('pillar')
+    old_topic = levels.stored_topic(old_pillar, canonical.fm.get('topic'))
+    mv = placement_mod.Move(
+        card_id=cid, to_domain=dest_domain, to_pillar=dest_pillar, to_topic=dest_topic,
+    )
+    new_raw, new_fm, new_body = placement_mod._relocated_card_bytes(
+        canonical, mv, dest_pillars, only_placement_lines=False,
+    )
+    new_path = lay.card_path(dest_domain, canonical.path.rsplit('/', 1)[1])
+    if read_bytes(root, new_path) is not None:
+        raise Conflict(f'Move target exists already: {new_path}')
+    orig_card = snapshot.cards[cid]
+    changes[:] = [c for c in changes if c.relative_path != canonical.path]
+    changes.append(Change(new_path, None, new_raw))
+    if canonical.path == orig_card.path:
+        changes.append(Change(orig_card.path, orig_card.sha256, None))
+    stored_dest_topic = levels.stored_topic(dest_pillar, dest_topic)
+    relocated_registry_updates[cid] = {
+        'path': new_path,
+        'domain': dest_domain,
+        'pillar': dest_pillar,
+        'topic': stored_dest_topic,
+    }
+    relocated_log_moves.append({
+        'card_id': cid,
+        'from_domain': old_domain,
+        'from_pillar': old_pillar,
+        'to_domain': dest_domain,
+        'to_pillar': dest_pillar,
+        'to_topic': stored_dest_topic,
+    })
+    updated[cid] = replace(
+        canonical,
+        path=new_path,
+        domain=dest_domain,
+        raw=new_raw,
+        fm=with_topic(new_fm, dest_pillars),
+        body=new_body,
+        sha256=digest(new_raw),
+    )
+    return old_domain, old_pillar, old_topic
 
 
 def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> dict:
@@ -3381,9 +3547,11 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         if fate['how'] == 'patched':
             by_target.setdefault(fate['target'], []).append(slug)
     repeat_cards = {s: _final_card(entries, s, c) for o in settled for s, c in o.get('repeats', {}).items()}
+    relink_fix_by_target: dict = {}
     for target, slugs in sorted(by_target.items()):
         fate = fates[slugs[0]]
         fix = _relinker(relinks, set(title_of.values()), title_of.get(target))
+        relink_fix_by_target[target] = fix
         taken = _relinked_patch(fate.get('patch') or check['patches'][target], fix)
         offered_fcs = [
             _relinked_qa(fc, fix)
@@ -3412,15 +3580,15 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     merge_written_pointers: list[dict] = []
     relocated_registry_updates: dict[str, dict] = {}
     relocated_log_moves: list[dict] = []
+    used_origin_ids = set(snapshot.cards) | set(ids.values())
     for target in sorted(by_target):
-        old, slugs = snapshot.cards[target], by_target[target]
-        patch, add, add_f = fates[slugs[0]]['taken'], fates[slugs[0]]['add'], fates[slugs[0]]['add_flashcards']
-        swaps = {int(r['proposition'][1:]): r['by'] for r in patch.get('replace') or []}
-        old_props = cardfmt.propositions_of(old.body) or []
-        first = len(old_props) + 1
-        numbers = [f'P{n}' for n in range(first, first + len(add))] + [f'P{n}' for n in sorted(swaps)]
-        present = {e.get('target') for e in old.fm.get('relations') or [] if isinstance(e, dict)}
-        moved = []
+        orig_old, slugs = snapshot.cards[target], by_target[target]
+        patch, add_all, add_f_all = fates[slugs[0]]['taken'], fates[slugs[0]]['add'], fates[slugs[0]]['add_flashcards']
+        swaps_all = {int(r['proposition'][1:]): r['by'] for r in patch.get('replace') or []}
+        orig_props = cardfmt.propositions_of(orig_old.body) or []
+        present = {e.get('target') for e in orig_old.fm.get('relations') or [] if isinstance(e, dict)}
+        moved_by_slug: dict[str, list[dict]] = {s: [] for s in slugs}
+        seen_moved_targets: set[str] = set()
         for slug in slugs:
             for r in repeat_cards[slug]['relations']:
                 t = into_existing.get(alias.get(r['target'], r['target']), alias.get(r['target'], r['target']))
@@ -3429,130 +3597,190 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
                 if tid is None:
                     skipped_relations.append({'from': target, 'type': r['type'], 'target_slug': t, 'reason': unwritten(t)})
                     continue
-                if tid == target or tid in present or any(m['target'] == tid for m in moved):
+                if tid == target or tid in present or tid in seen_moved_targets:
                     continue
-                closed = _closed_relation(packet['catalog'], r['type'], old.domain,
+                closed = _closed_relation(packet['catalog'], r['type'], orig_old.domain,
                                           snapshot.cards[tid].domain if tid in snapshot.cards else new_domains.get(tid))
                 if closed:
                     skipped_relations.append({'from': target, 'type': r['type'], 'target_slug': t, 'reason': closed})
                     continue
-                moved.append({k: v for k, v in (('type', r['type']), ('target', tid), ('note', r.get('note')),
-                                                 ('tier', r.get('tier'))) if v})
-        lead_card = repeat_cards[slugs[0]]
-        located = lead_card['source_quotes'][0]
-        source_item = {'path': source_rel, 'sha256': source['sha256'], 'locator': located,
-                       **({'propositions': numbers} if numbers else {})}
+                seen_moved_targets.add(tid)
+                moved_by_slug[slug].append({
+                    k: v for k, v in (('type', r['type']), ('target', tid), ('note', r.get('note')),
+                                      ('tier', r.get('tier'))) if v
+                })
 
-        # Build origin snapshot for reversible merge_ledger entry
-        origin_id = _assign_ids(settings['id_prefix'], [slugs[0]], set(snapshot.cards) | set(ids.values()))[slugs[0]]
-        origin_meta = {
-            'id': origin_id, 'title': lead_card['title'], 'kind': lead_card['kind'],
-            'domain': lead_card['domain'], 'pillar': lead_card['pillar'], 'topic': lead_card.get('topic'),
-            'tags': ['review', f'flashcards/{lead_card["domain"]}'],
-            'aliases': list(lead_card.get('aliases') or []),
-            'sources': [{'path': source_rel, 'sha256': source['sha256'], 'locator': located}],
-            'relations': list(lead_card.get('relations') or []),
-            'status': 'confirmed', 'created': today,
-        }
-        origin_snap = merge_mod.build_origin_snapshot(
-            origin_meta, lead_card,
-            [cardfmt.Relation(r['type'], r['target'], title_of.get(r['target'], ''), r.get('note'), r.get('tier'))
-             for r in lead_card.get('relations') or [] if isinstance(r, dict) and r.get('target') in title_of],
-            language=language,
-        )
+        slices = _attribute_patch_to_slugs(slugs, repeat_cards, relink_fix_by_target[target], add_all, swaps_all, add_f_all)
+        cur_snap = snapshot
+        merged_slugs: list[str] = []
+        target_merge_ids: list[str] = []
+        target_moved_all: list[dict] = []
+        target_added_numbers: list[str] = []
+        target_replaced_nums: list[int] = []
+        target_fc_count = 0
+        target_relocated = False
+        target_home = orig_old.domain
+        target_reloc_meta: tuple[str, str | None, str | None] | None = None
 
-        # Scheme 2 cross-domain home & pointer selection
-        lead_fate = fates[slugs[0]]
-        chosen_home = patch.get('home') or lead_fate.get('home') or old.domain
-        home_domain = chosen_home if chosen_home in (old.domain, lead_card['domain']) else old.domain
-        home_pillar = lead_card['pillar'] if home_domain != old.domain else None
-        home_topic = lead_card.get('topic') if home_domain != old.domain else None
-        pointer_spec = (
-            {'domain': lead_card['domain'], 'pillar': lead_card['pillar'], 'topic': lead_card.get('topic')}
-            if home_domain == old.domain and lead_card['domain'] != old.domain
-            else None
-        )
+        for slug in slugs:
+            cur_old = cur_snap.cards[target]
+            card_s = repeat_cards[slug]
+            fate_s = fates[slug]
+            add_s, swaps_s, add_f_s = slices[slug]
+            moved_s = moved_by_slug[slug]
+            cur_props = cardfmt.propositions_of(cur_old.body) or []
+            first_s = len(cur_props) + 1
+            nums_add_s = [f'P{n}' for n in range(first_s, first_s + len(add_s))]
+            nums_all_s = nums_add_s + [f'P{n}' for n in sorted(swaps_s)]
+            located_s = card_s['source_quotes'][0]
+            source_item_s = {
+                'path': source_rel, 'sha256': source['sha256'], 'locator': located_s,
+                **({'propositions': nums_all_s} if nums_all_s else {}),
+            }
 
-        try:
-            mplan = merge_mod.plan_merge(
-                snapshot, target, origin_snap,
-                add_props=add, replace_props=swaps, add_flashcards=add_f, add_relations=moved,
-                add_source=source_item,
-                home_domain=home_domain, home_pillar=home_pillar, home_topic=home_topic,
-                pointer=pointer_spec,
-                source_info={'path': source_rel, 'sha256': source['sha256'], 'locator': located},
-                job_id=job_id, title_of=title_of.get, language=language,
+            # Build per-slug origin snapshot so every merged card is independently reversible via unmerge
+            origin_id = _assign_ids(settings['id_prefix'], [slug], used_origin_ids)[slug]
+            used_origin_ids.add(origin_id)
+            origin_meta = {
+                'id': origin_id, 'title': card_s['title'], 'kind': card_s['kind'],
+                'domain': card_s['domain'], 'pillar': card_s['pillar'], 'topic': card_s.get('topic'),
+                'tags': ['review', f'flashcards/{card_s["domain"]}'],
+                'aliases': list(card_s.get('aliases') or []),
+                'sources': [{'path': source_rel, 'sha256': source['sha256'], 'locator': located_s}],
+                'relations': list(card_s.get('relations') or []),
+                'status': 'confirmed', 'created': today,
+            }
+            origin_snap = merge_mod.build_origin_snapshot(
+                origin_meta, card_s,
+                [cardfmt.Relation(r['type'], r['target'], title_of.get(r['target'], ''), r.get('note'), r.get('tier'))
+                 for r in card_s.get('relations') or [] if isinstance(r, dict) and r.get('target') in title_of],
+                language=language,
             )
-            merge_mod.verify_roundtrip(mplan, title_of=title_of.get)
-        except merge_mod.RoundtripFailed as exc:
-            # T1 roundtrip failed -> never merge: write incoming card as needs-review linked to canonical
-            fallback_card = {**lead_card, 'status': 'needs-review', '_with': target,
-                             '_reason': f'merge roundtrip gate failed: {exc}',
-                             '_not_merged': str(exc)}
-            cid_fb = origin_id
-            title_fb = _unique_title(lead_card['title'], titles_taken)
-            ids[slugs[0]] = cid_fb
-            titles[slugs[0]] = title_fb
-            title_of[cid_fb] = title_fb
-            accepted.append((lead_fate['chunk'], slugs[0], fallback_card))
-            rels[slugs[0]] = [{'type': 'similar_to', 'target': target, 'note': 'merge roundtrip fallback'}]
+
+            # Scheme 2 cross-domain home & pointer selection
+            chosen_home = patch.get('home') or fate_s.get('home') or cur_old.domain
+            home_domain = chosen_home if chosen_home in (cur_old.domain, card_s['domain']) else cur_old.domain
+            home_pillar = card_s['pillar'] if home_domain != cur_old.domain else None
+            home_topic = card_s.get('topic') if home_domain != cur_old.domain else None
+            pointer_spec = (
+                {'domain': card_s['domain'], 'pillar': card_s['pillar'], 'topic': card_s.get('topic')}
+                if home_domain == cur_old.domain and card_s['domain'] != cur_old.domain
+                else None
+            )
+
+            try:
+                mplan = merge_mod.plan_merge(
+                    cur_snap, target, origin_snap,
+                    add_props=add_s, replace_props=swaps_s, add_flashcards=add_f_s, add_relations=moved_s,
+                    add_source=source_item_s,
+                    home_domain=home_domain, home_pillar=home_pillar, home_topic=home_topic,
+                    pointer=pointer_spec,
+                    source_info={'path': source_rel, 'sha256': source['sha256'], 'locator': located_s},
+                    job_id=job_id, title_of=title_of.get, language=language,
+                )
+                merge_mod.verify_roundtrip(mplan, title_of=title_of.get)
+            except merge_mod.RoundtripFailed as exc:
+                # T1 roundtrip failed -> never merge this slug: write as needs-review linked to canonical
+                fallback_card = {**card_s, 'status': 'needs-review', '_with': target,
+                                 '_reason': f'merge roundtrip gate failed: {exc}',
+                                 '_not_merged': str(exc)}
+                cid_fb = origin_id
+                title_fb = _unique_title(card_s['title'], titles_taken)
+                ids[slug] = cid_fb
+                titles[slug] = title_fb
+                title_of[cid_fb] = title_fb
+                accepted.append((fate_s['chunk'], slug, fallback_card))
+                rels[slug] = [{'type': 'similar_to', 'target': target, 'note': 'merge roundtrip fallback'}]
+                continue
+            except merge_mod.MergeError as exc:
+                raise Conflict(f'{target} could not take its merge: {exc}; run `sb job advance` again') from exc
+
+            raw_s = mplan.canonical_after_bytes
+            fm_s, body_s = parse_note(raw_s)
+            next_card = replace(
+                cur_old, path=mplan.canonical_after_path, domain=home_domain, raw=raw_s,
+                fm=with_topic(fm_s, pillars_of(snapshot, home_domain)), body=body_s, sha256=digest(raw_s),
+            )
+            cur_snap = replace(cur_snap, cards={**cur_snap.cards, target: next_card})
+
+            merge_ledger_rows.append(mplan.ledger_row)
+            if mplan.pointer_row is not None:
+                merge_pointer_rows.append(mplan.pointer_row)
+                merge_written_pointers.append({
+                    'slug': slug, 'into': target,
+                    'domain': mplan.pointer_row['domain'], 'pillar': mplan.pointer_row['pillar'],
+                    'merge_id': mplan.merge_id, 'reason': fate_s.get('reason') or 'cross-domain merge pointer',
+                })
+            if mplan.relocate_move is not None:
+                target_relocated = True
+                target_home = home_domain
+                target_reloc_meta = (
+                    mplan.canonical_after_path,
+                    home_pillar,
+                    levels.stored_topic(home_pillar, home_topic),
+                )
+            merged_slugs.append(slug)
+            target_merge_ids.append(mplan.merge_id)
+            target_moved_all.extend(moved_s)
+            target_added_numbers.extend(nums_add_s)
+            target_replaced_nums.extend(sorted(swaps_s))
+            target_fc_count += len(add_f_s)
+
+        if not merged_slugs:
             continue
-        except merge_mod.MergeError as exc:
-            raise Conflict(f'{target} could not take its merge: {exc}; run `sb job advance` again') from exc
 
-        raw2 = mplan.canonical_after_bytes
-        fm2, body2 = parse_note(raw2)
-        missing_props = source_check.lost(cardfmt.propositions_of(body2) or [], cardfmt.flashcards_of(body2) or [], patch)
-        if missing_props:
-            raise WriteStopped(f'{target} would not hold what the merge check\'s patch gives it: '
-                               f'{"; ".join(missing_props)}. '
-                               'Nothing was written; this is a fault of the program, not of the answer')
+        final_card = cur_snap.cards[target]
+        if len(merged_slugs) == len(slugs):
+            missing_props = source_check.lost(
+                cardfmt.propositions_of(final_card.body) or [],
+                cardfmt.flashcards_of(final_card.body) or [],
+                patch,
+            )
+            if missing_props:
+                raise WriteStopped(f'{target} would not hold what the merge check\'s patch gives it: '
+                                   f'{"; ".join(missing_props)}. '
+                                   'Nothing was written; this is a fault of the program, not of the answer')
 
-        if mplan.relocate_move is not None:
+        if final_card.path != orig_old.path:
             # Atomic home == new_domain move + merge in the same transaction
-            changes.append(Change(mplan.canonical_after_path, None, raw2))
-            changes.append(Change(old.path, old.sha256, None))
+            changes.append(Change(final_card.path, None, final_card.raw))
+            changes.append(Change(orig_old.path, orig_old.sha256, None))
+            reloc_path, reloc_pil, reloc_top = target_reloc_meta or (
+                final_card.path, final_card.fm.get('pillar'),
+                levels.stored_topic(final_card.fm.get('pillar'), final_card.fm.get('topic')),
+            )
             relocated_registry_updates[target] = {
-                'path': mplan.canonical_after_path,
-                'domain': home_domain,
-                'pillar': home_pillar,
-                'topic': levels.stored_topic(home_pillar, home_topic),
+                'path': reloc_path,
+                'domain': final_card.domain,
+                'pillar': reloc_pil,
+                'topic': reloc_top,
             }
             relocated_log_moves.append({
-                'card_id': target, 'from_domain': old.domain, 'from_pillar': old.fm.get('pillar'),
-                'to_domain': home_domain, 'to_pillar': home_pillar,
-                'to_topic': levels.stored_topic(home_pillar, home_topic),
+                'card_id': target, 'from_domain': orig_old.domain, 'from_pillar': orig_old.fm.get('pillar'),
+                'to_domain': final_card.domain, 'to_pillar': reloc_pil,
+                'to_topic': reloc_top,
             })
         else:
-            changes.append(Change(old.path, old.sha256, raw2))
+            changes.append(Change(orig_old.path, orig_old.sha256, final_card.raw))
 
-        merge_ledger_rows.append(mplan.ledger_row)
-        if mplan.pointer_row is not None:
-            merge_pointer_rows.append(mplan.pointer_row)
-            merge_written_pointers.append({
-                'slug': slugs[0], 'into': target,
-                'domain': mplan.pointer_row['domain'], 'pillar': mplan.pointer_row['pillar'],
-                'merge_id': mplan.merge_id, 'reason': lead_fate.get('reason') or 'cross-domain merge pointer',
-            })
-
-        updated[target] = replace(
-            old, path=mplan.canonical_after_path, domain=home_domain, raw=raw2,
-            fm=with_topic(fm2, pillars_of(snapshot, home_domain)), body=body2, sha256=digest(raw2),
-        )
-        for m in moved:  # back links: on a new card of this job before it is written, else on the existing card
+        updated[target] = final_card
+        for m in target_moved_all:  # back links: on a new card of this job before it is written, else on the existing card
             inv = inverse.get(m['type'])
             if inv and m['target'] in by_id:
                 rels[by_id[m['target']]].append(_inverse_edge(inv, target, m))
             elif inv:
                 patch_edges.append((m['target'], _inverse_edge(inv, target, m)))
         merged_into_existing.append({
-            'id': target, 'title': old.title, 'from': slugs, 'chunks': sorted({fates[x]['chunk'] for x in slugs}),
-            'merge_id': mplan.merge_id, 'relocated': mplan.relocate_move is not None, 'home': home_domain,
-            'propositions': numbers[:len(add)],
-            'replaced': [f'P{n}' for n in sorted(swaps)],
-            'replacements': [{'proposition': f'P{n}', 'before': old_props[n - 1], 'after': swaps[n]}
-                             for n in sorted(swaps)],
-            'flashcards': len(add_f), 'relations': moved,
+            'id': target, 'title': orig_old.title, 'from': merged_slugs,
+            'chunks': sorted({fates[x]['chunk'] for x in merged_slugs}),
+            'merge_id': target_merge_ids[0],
+            **({'merge_ids': target_merge_ids} if len(target_merge_ids) > 1 else {}),
+            'relocated': target_relocated, 'home': target_home,
+            'propositions': target_added_numbers,
+            'replaced': [f'P{n}' for n in sorted(set(target_replaced_nums))],
+            'replacements': [{'proposition': f'P{n}', 'before': orig_props[n - 1], 'after': swaps_all[n]}
+                             for n in sorted(set(target_replaced_nums)) if 1 <= n <= len(orig_props)],
+            'flashcards': target_fc_count, 'relations': target_moved_all,
             'already': [{'text': a.get('text'), 'as': a.get('as')} for a in patch.get('already') or []
                         if isinstance(a, dict)]})
     replacements_not_made = list((check or {}).get('replacements_not_made') or [])
@@ -3640,10 +3868,27 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             if canonical is None or not place.get('domain') or not place.get('pillar'):
                 raise Conflict(f'{row["slug"]}: its pointer to {row["with"][0]} needs that card and a place in the '
                                'taxonomy, and one of them is missing')
-            new_rows.append(pointer_store.make_row(
-                place['domain'], place['pillar'], cid, at=now, job_id=job_id, topic=place.get('topic')))
-            written_pointers.append({'slug': row['slug'], 'into': cid, 'domain': place['domain'],
-                                     'pillar': place['pillar'], 'reason': row.get('reason')})
+            ov_entry = decisions.current(entries, 'overlap.existing', row['slug'])
+            explicit_home = (ov_entry or {}).get('data', {}).get('home') or row.get('home')
+            if explicit_home == place['domain'] and canonical.domain != place['domain'] and cid in snapshot.cards:
+                # Cross-domain same with home == new_domain: relocate canonical and leave reverse pointer in old domain
+                old_dom, old_pil, old_top = _stage_same_home_relocation(
+                    root, snapshot, lay, cid, canonical, place,
+                    changes, updated, relocated_registry_updates, relocated_log_moves,
+                )
+                if old_pil:
+                    new_rows.append(pointer_store.make_row(
+                        old_dom, old_pil, cid, at=now, job_id=job_id, topic=old_top,
+                    ))
+                    written_pointers.append({
+                        'slug': row['slug'], 'into': cid, 'domain': old_dom,
+                        'pillar': old_pil, 'reason': row.get('reason'),
+                    })
+            else:
+                new_rows.append(pointer_store.make_row(
+                    place['domain'], place['pillar'], cid, at=now, job_id=job_id, topic=place.get('topic')))
+                written_pointers.append({'slug': row['slug'], 'into': cid, 'domain': place['domain'],
+                                         'pillar': place['pillar'], 'reason': row.get('reason')})
     # a passage the producer found held already by a card of another domain (a coverage row ``same``, which the
     # reviewer's coverage accept confirmed) is the same concept too, and no card of it is written: with the owner's
     # placement (a domain and a pillar) that pillar page gets the pointer a card judged ``same`` would give it.
@@ -3670,14 +3915,17 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             written_pointers.append({'slug': None, 'source_quote': row.get('source_quote'), 'into': cid,
                                      'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
                                      'reason': row.get('reason'), 'by': 'producer'})
-    rows_after = pointer_store.merge(pointer_rows, new_rows)
+    final_cards_map = {**snapshot.cards, **updated}
+    rows_merged = pointer_store.merge(pointer_rows, new_rows)
+    rows_after, removed_self_pointers = _strip_self_pointers(rows_merged, final_cards_map)
     pointer_change = pointer_store.change(root, rows_after)
     if pointer_change is not None:
         changes.append(pointer_change)
     if merge_ledger_rows:
         changes.append(merge_mod.append_ledger_change(root, merge_ledger_rows))
-    if relocated_log_moves:
-        log_entry = {
+    reloc_log_entry: dict | None = None
+    if relocated_log_moves or removed_self_pointers:
+        reloc_log_entry = {
             'schema': placement_mod.SCHEMA,
             'at': now,
             'job_id': job_id,
@@ -3686,8 +3934,9 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             'pillar_map': {},
             'reason': 'cross-domain merge home relocation',
             'evidence': [source['sha256']],
+            **({'removed_self_pointers': removed_self_pointers} if removed_self_pointers else {}),
         }
-        changes.append(placement_mod._append_log_change(root, log_entry))
+        changes.append(placement_mod._append_log_change(root, reloc_log_entry))
     # accepted new topics
     new_taxonomies = {}
     by_moc: dict = {}
@@ -3772,11 +4021,14 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
                           (json.dumps(registry, ensure_ascii=False, indent=2) + '\n').encode('utf-8')))
     # projections: affected MOCs and the entry page
     projected = replace(snapshot, cards={**snapshot.cards, **updated},
+                        registry=registry,
                         taxonomies={**snapshot.taxonomies, **new_taxonomies})
     # the domains whose map changes: the cards written or patched, the new topics, and the domain of every pillar
-    # page this write put a pointer on (no card of that domain was written)
-    affected = {c.domain for c in updated.values()} | {d for d, _, _ in topics} | \
-        {p['domain'] for p in written_pointers}
+    # page this write put a pointer on or relocated a card away from
+    affected = ({c.domain for c in updated.values()} | {d for d, _, _ in topics}
+                | {p['domain'] for p in written_pointers}
+                | {m['from_domain'] for m in relocated_log_moves if m.get('from_domain')}
+                | {rp['domain'] for rp in removed_self_pointers if rp.get('domain')})
     projection_metrics = {}
     if affected:
         projection = build_mocs(projected, affected_domains=affected, pointers=rows_after)
@@ -3792,6 +4044,23 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         open_now |= {_conflict_key(r) for r in rebound}
         changes.extend(projection_changes(root, entry_projection(projected, current_day(), final_paths=written,
                                                                  removed_paths=removed, conflicts=len(open_now))))
+    # Pre-commit placement invariant gate (I1–I7) when relocations, merges, or pointers are staged
+    if relocated_log_moves or merge_ledger_rows or new_rows or removed_self_pointers:
+        before_uncls, before_dangling, before_drift = placement_mod.baseline_exemptions(snapshot, root=root)
+        touched_ids = set(updated)
+        full_proj = build_mocs(projected, pointers=rows_after)
+        inv_violations = placement_mod.verify_invariants(
+            projected,
+            rows_after,
+            expected_card_ids=set(projected.cards),
+            allowed_unclassified=before_uncls,
+            allowed_dangling_links=before_dangling,
+            allowed_registry_drift=before_drift - touched_ids,
+            projection=full_proj,
+            root=root,
+        )
+        if inv_violations:
+            raise placement_mod.InvariantError(inv_violations)
     result = {'status': status, 'new_card_count': len(produced), 'produced': produced,
               'pending': pending, 'needs_taxonomy': needs_taxonomy,
               'duplicates': [d for o in settled for d in o['duplicates']],
@@ -3845,6 +4114,15 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         if jobs.load(root, job_id).get('commit_intent'):
             jobs.release_intent(root, job_id, reason=f'{exc}; run `sb job advance` to rebuild the write plan')
         raise
+    if relocated_log_moves or removed_self_pointers:
+        placement_mod.notify_relocated(
+            root,
+            job_id=job_id,
+            moves=relocated_log_moves,
+            removed_self_pointers=removed_self_pointers,
+            paths=done.get('applied_paths') or [c.relative_path for c in changes],
+            log_entry=reloc_log_entry,
+        )
     return _maybe_commit(root, job_id, done)
 
 
