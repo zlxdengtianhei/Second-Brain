@@ -3738,10 +3738,8 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             if canonical is None or not place.get('domain') or not place.get('pillar'):
                 raise Conflict(f'{row["slug"]}: its pointer to {row["with"][0]} needs that card and a place in the '
                                'taxonomy, and one of them is missing')
-            new_rows.append({'kind': pointer_store.POINTER, 'into': cid,
-                             'domain': place['domain'], 'pillar': place['pillar'],
-                             **({'topic': place['topic']} if place.get('topic') else {}),
-                             'into_sha': canonical.sha256, 'at': now, 'job_id': job_id})
+            new_rows.append(pointer_store.make_row(
+                place['domain'], place['pillar'], cid, at=now, job_id=job_id, topic=place.get('topic')))
             written_pointers.append({'slug': row['slug'], 'into': cid, 'domain': place['domain'],
                                      'pillar': place['pillar'], 'reason': row.get('reason')})
     # a passage the producer found held already by a card of another domain (a coverage row ``same``, which the
@@ -3764,24 +3762,12 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             if where in pointed:
                 continue
             pointed.add(where)
-            new_rows.append({'kind': pointer_store.POINTER, 'into': cid,
-                             'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
-                             **({'topic': owner_place['topic']} if owner_place.get('topic') else {}),
-                             'into_sha': canonical.sha256, 'at': now, 'job_id': job_id})
+            new_rows.append(pointer_store.make_row(
+                owner_place['domain'], owner_place['pillar'], cid, at=now, job_id=job_id,
+                topic=owner_place.get('topic')))
             written_pointers.append({'slug': None, 'source_quote': row.get('source_quote'), 'into': cid,
                                      'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
                                      'reason': row.get('reason'), 'by': 'producer'})
-    for _, slug, card in accepted:
-        cid = ids[slug]
-        for relation in rels[slug]:
-            if not bridgemap.is_bridge(relation['type']):
-                continue
-            other = updated.get(relation['target']) or snapshot.cards.get(relation['target'])
-            if other is None or other.domain == card['domain']:
-                continue
-            new_rows.append({'kind': pointer_store.BRIDGE, 'narrow': cid, 'into': other.id,
-                             'type': relation['type'], 'into_sha': other.sha256,
-                             'narrow_sha': updated[cid].sha256, 'at': now, 'job_id': job_id})
     rows_after = pointer_store.merge(pointer_rows, new_rows)
     pointer_change = pointer_store.change(root, rows_after)
     if pointer_change is not None:

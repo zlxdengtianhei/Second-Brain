@@ -102,9 +102,6 @@ class Service:
                                                 'alike ones: `sb bridges --upgrade --apply` adds same_concept_as '
                                                 '(`sb bridges --undo --apply` takes it back)'}
                    if not cross['strong_type'] and len((s.catalog or {}).get('domains') or {}) > 1 else {}),
-                **({'cross_domain_waiting_hint': 'the canonical card of these bridges changed: `sb review queue` '
-                                                 'lists the narrow cards to be looked at again (cross_domain.waiting)'}
-                   if cross['waiting'] else {}),
                 'needs_review': len(waiting),
                 **({'needs_review_hint': 'these cards stay out of the review queue until their status is confirmed; '
                                          'sb status --needs-review lists them'} if waiting else {}),

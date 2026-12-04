@@ -24,7 +24,6 @@ from pathlib import Path
 
 from . import bridges, jobs
 from . import layout as layouts
-from . import pointers as pointer_store
 from .catalog import validate_catalog
 from .store import Change, apply_changes, digest, read_bytes
 from .vault import patch_frontmatter, read_snapshot
@@ -72,7 +71,7 @@ def _weakened_body(body: str, dropped_titles) -> str:
 
 def _undo_changes(root: Path, snapshot) -> tuple[list[Change], list[dict]]:
     """The card and bridge-row writes that turn every strong relation into the weak one, and what they change."""
-    changes, retyped, new_sha = [], [], {}
+    changes, retyped = [], []
     for cid, card in sorted(snapshot.cards.items()):
         rels = card.fm.get('relations') or []
         if not any(isinstance(r, dict) and r.get('type') in bridges.STRONG for r in rels):
@@ -92,23 +91,7 @@ def _undo_changes(root: Path, snapshot) -> tuple[list[Change], list[dict]]:
         data = text.encode('utf-8')
         if data != raw:
             changes.append(Change(card.path, card.sha256, data))
-            new_sha[cid] = (card.sha256, digest(data))
             retyped.append({'card': cid, 'relations': n, 'weak_targets': sorted(t for t in kept_targets if t)})
-    rows = pointer_store.load(root)
-    if rows and (new_sha or any(r.get('type') in bridges.STRONG for r in rows)):
-        moved = []
-        for row in rows:
-            row = dict(row)
-            if row.get('type') in bridges.STRONG:
-                row['type'] = bridges.WEAK[0]
-            for end, sha in (('into', 'into_sha'), ('narrow', 'narrow_sha')):
-                old, new = new_sha.get(row.get(end), (None, None))
-                if old is not None and row.get(sha) == old:
-                    row[sha] = new  # the write that retypes a card is not a change of what it says
-            moved.append(row)
-        change = pointer_store.change(root, moved)
-        if change is not None:
-            changes.append(change)
     return changes, retyped
 
 

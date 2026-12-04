@@ -35,20 +35,26 @@ class SearchError(ValueError):
     """Errors raised by this module (always about arguments, never content)."""
 
 
-def _tokenize(text: str) -> list[str]:
-    """Lowercase ASCII words + CJK unigrams/bigrams from ``text``."""
+def tokenize(text: str, *, include_unigrams: bool = True) -> list[str]:
+    """Shared bilingual tokenizer: lowercase ASCII alphanumeric words + CJK bigrams (and optional unigrams)."""
     if not text:
         return []
     text = text.lower()
     tokens: list[str] = []
     tokens.extend(_LATIN_RE.findall(text))
     for run in _HAN_RE.findall(text):
-        for ch in run:
-            tokens.append(ch)
+        if include_unigrams:
+            for ch in run:
+                tokens.append(ch)
         if len(run) >= 2:
             for i in range(len(run) - 1):
                 tokens.append(run[i:i + 2])
     return tokens
+
+
+def _tokenize(text: str) -> list[str]:
+    """Lowercase ASCII words + CJK unigrams/bigrams from ``text``."""
+    return tokenize(text, include_unigrams=True)
 
 
 def _corpus(snapshot):

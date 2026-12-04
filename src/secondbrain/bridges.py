@@ -1,41 +1,21 @@
-"""Bridges and pointers between domains: one concept has one description, kept in the domain that had it first.
+"""Bridges and pointers between domains: one concept has one canonical description, placed in its most relevant domain.
 
-A vault keeps three levels (domain, pillar, card), and a card is filed under one domain. When the same concept
-turns up in a second domain, one rule decides what becomes of it (:func:`settle`), by the level a judge gave and
-the two domains:
+A vault keeps three levels (domain, pillar, card), and a card is filed under one home domain while other domains
+that also need the concept hold pointers (:mod:`secondbrain.pointers`) to that canonical card id. :func:`settle`
+maps a judged overlap level against two domains; cross-domain candidate recall uses the shared bilingual tokenizer
+(:func:`secondbrain.search.tokenize`, ASCII words plus CJK bigrams) so Chinese titles and aliases participate on
+equal footing with English ones.
 
-- ``point`` -- the level is ``same`` (SKOS ``exactMatch``): it is one concept. No second card is written. The
-  second domain's pillar page carries a *pointer* to the canonical card (the one of the domain that had the
-  concept first), and the description stays in that card: one description cannot drift from itself. When the
-  canonical card changes, the pillar page that points at it is built again (:mod:`secondbrain.pointers`,
-  :func:`secondbrain.moc.build_mocs`).
-- ``apart`` -- the level is ``extends`` (SKOS ``closeMatch``): one concept, and the second domain says something
-  about it that the first card does not hold (a new mechanism, condition or conclusion). Each keeps a narrow card of
-  its own (the second one written next to the first, with the emphasis of its own domain), and a *strong* bridge
-  (``same_concept_as``) joins them when the catalog declares it.
-
-A third strength is not this rule's: two cards of two domains that are alike but answer different questions are
-joined by a *weak* bridge (``similar_to``, SKOS ``relatedMatch``), which the producer writes like any relation. A
-weak bridge is never chained: a chain of "alike" is how two different ideas get fused. A strong bridge is the
-program's own step on a pair the judge found one concept (``extends``); a strong type a card names otherwise is
-written as the weak one (:func:`retype_unjudged`).
-- ``drop`` -- ``same`` inside one domain: the card is not written.
-
-A relation type carries the strength of a bridge, so nothing else has to record it. A vault declares the types it
-lets a card hold (``relation_types`` in the catalog, or ``domain_relations`` for one domain); a vault without a
-strong type gets weak bridges, and the program says so rather than inventing a type the vault does not know.
-:func:`upgraded` gives the catalog that declares it and :func:`downgraded` the one that does not
-(``sb bridges --upgrade`` and ``--undo``, :mod:`secondbrain.bridgetypes`).
-
-Nothing here calls a model and nothing here decides whether two cards are one concept: the merge check judges
-that, and the program only refuses to fold cards of two domains. That one rule lives here (:func:`settle`): every
-step that weighs a judged level against two domains asks it, so the levels of the chunk reviewer and of the merge
-check cannot disagree about what a repeat across two domains becomes.
+A relation type carries the strength of a bridge: ``same_concept_as`` (strong, SKOS ``exactMatch``, transitive)
+and ``similar_to`` (weak, SKOS ``relatedMatch``, never transitive). :func:`upgraded` gives the catalog that declares
+the strong type and :func:`downgraded` the one that does not (``sb bridges --upgrade`` and ``--undo``,
+:mod:`secondbrain.bridgetypes`).
 """
 from __future__ import annotations
 
 import json
-import re
+
+from .search import tokenize
 
 #: Relation types that say "the same concept as, with the emphasis of another domain" (a judged ``extends``
 #: across two domains); transitive: cards joined by them answer one question.
@@ -50,8 +30,6 @@ _STOP = frozenset("""a an the this that these those its it is are was were be be
 from into than then them they their there here what which who how why when where all any can could may might must
 not but also more most less least one two three use used uses using same other into about over under between
 when while where""".split())
-
-_WORD = re.compile(r'[a-z0-9]+')
 
 
 def strength(kind) -> str | None:
@@ -103,9 +81,6 @@ def settle(side: str, level, into, here, there, open_types=None, inverse=None) -
       pointer to ``into``, the one card that holds the description;
     - ``'apart'``: two domains say different things about it -- both keep a narrow card of their own and a bridge
       of ``type`` joins them (None when the catalog opens no type to both), ``reason`` says why.
-
-    Two cards of two domains are never merged, whatever the level says; two cards of one domain are never kept
-    apart, and one of them is never pointed at.
     """
     if level == 'distinct':
         return {'how': 'distinct', 'type': None, 'reason': None}
@@ -169,15 +144,26 @@ def same_concept(edges, a: str, b: str) -> bool:
     return False
 
 
-def _words(text) -> set:
-    return {w for w in _WORD.findall((text or '').lower()) if len(w) >= 3 and w not in _STOP}
+def _words(text) -> set[str]:
+    """Bilingual title tokens (shared with :func:`secondbrain.search.tokenize`): ASCII words (>=3, non-stop) + CJK bigrams."""
+    out: set[str] = set()
+    for tok in tokenize(text or '', include_unigrams=False):
+        if tok.isascii():
+            if len(tok) >= 3 and tok not in _STOP:
+                out.add(tok)
+        else:
+            out.add(tok)
+    return out
 
 
-def _keys(card) -> set:
-    """The cheap keys a card is looked up by: its title words and its aliases, normalized (no model, no index)."""
+def _keys(card) -> set[str]:
+    """The cheap keys a card is looked up by: its bilingual title tokens and normalized aliases (no model, no index)."""
     keys = {f'w:{w}' for w in _words(card.title)}
     for alias in (card.fm.get('aliases') or []):
-        text = ' '.join(_WORD.findall(str(alias).lower()))
+        toks = tokenize(str(alias), include_unigrams=False)
+        if not toks:
+            toks = tokenize(str(alias), include_unigrams=True)
+        text = ' '.join(toks)
         if text:
             keys.add(f'a:{text}')
     return keys
@@ -225,14 +211,12 @@ def candidate_pairs(cards, *, limit: int = 200) -> list[dict]:
 
 
 def report(cards, rows=None) -> dict:
-    """The cross-domain reading of a vault: ``bridges``, ``pointers``, ``candidates`` and what waits to be looked at.
+    """The cross-domain reading of a vault: ``bridges``, ``pointers``, ``candidates``.
 
     ``bridges`` counts *pairs*: a bridge written on both cards (each end names the other, as an inverse relation
     does) is one bridge, and so is one written on a single card. ``pointers`` counts the rows of
     :mod:`secondbrain.pointers` that put a concept of another domain on a pillar page instead of writing a second
-    card. ``candidates`` counts the cross-domain pairs that share a cheap key and no bridge yet (a merge check
-    would judge each of them). ``waiting`` counts the bridges whose canonical card changed after the bridge was
-    written: those narrow cards are to be looked at again.
+    card. ``candidates`` counts the cross-domain pairs that share a cheap bilingual key and no bridge yet.
     """
     domain_of = {cid: card.domain for cid, card in cards.items()}
     pairs: dict = {}
@@ -246,12 +230,10 @@ def report(cards, rows=None) -> dict:
         domains = sorted((bridge['own'], bridge['domain']))
         key = '|'.join(domains)
         by_pair[key] = by_pair.get(key, 0) + 1
-    from . import pointers as pointer_store
     rows = list(rows or ())
     return {'bridges': len(pairs), 'strong': strong, 'weak': weak,
             'by_domain_pair': dict(sorted(by_pair.items())),
             'pointers': len([r for r in rows if r.get('kind') == 'pointer']),
-            'waiting': len(pointer_store.waiting(rows, cards)),
             'candidates': len(_all_candidates(cards))}
 
 

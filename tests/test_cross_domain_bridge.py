@@ -130,10 +130,10 @@ def test_the_merge_check_judging_same_across_two_domains_writes_one_card_and_a_p
     [text] = list(moc_pages(root, 'canonical card stands in').values())
     assert 'the canonical card stands in "attention"' in text
     assert OTHER_PILLAR in text
-    # the record the readers use (one row, the digest of the card it points at)
+    # the record the readers use (one row, pointing by stable card id, no into_sha)
     [row] = pointers.load(root)
     assert row['kind'] == 'pointer' and row['into'] == ids['queue-order'] and row['domain'] == OTHER_DOMAIN
-    assert row['into_sha'] == canonical.sha256
+    assert 'into_sha' not in row
     cross = service.Service(root).status()['cross_domain']
     assert cross['pointers'] == 1 and cross['bridges'] == 0 and cross['candidates'] == 0
 
@@ -189,9 +189,8 @@ def test_a_card_of_a_second_domain_that_extends_an_existing_card_is_written_next
     assert {'type': 'same_concept_as', 'target': EXISTING,
             'note': 'the same concept in another domain'} in cards[produced['id']].fm['relations']
     assert EXISTING in cards and cards[EXISTING].domain == DOMAIN
-    # and the pair is recorded, so a later change of the canonical card can be noticed (it is the bridge's end)
-    [row] = pointers.load(root)
-    assert row['kind'] == 'bridge' and row['narrow'] == produced['id'] and row['into'] == EXISTING
+    # pointers.jsonl no longer stores retired BRIDGE rows
+    assert pointers.load(root) == []
 
 
 def test_a_chain_of_close_bridges_is_never_one_concept_but_a_chain_of_strong_ones_is():
@@ -452,32 +451,23 @@ def test_a_pillar_page_with_a_pointer_is_built_again_when_the_canonical_card_cha
     after = read_bytes(root, page_path).decode('utf-8')
     assert after != before
     assert '已有卡正文写了新的一句' in after and '已有卡正文，保持' not in after
-    # the row keeps the digest it was written with: the page is built again while the card differs from it
+    # pointers track by stable card id only (no into_sha)
     [row] = pointers.load(root)
-    assert row['into_sha'] != read_snapshot(root).cards[EXISTING].sha256
+    assert row['into'] == EXISTING and 'into_sha' not in row
 
 
-def test_a_bridge_leaves_its_narrow_card_to_be_looked_at_when_the_canonical_card_changes(tmp_path):
-    """`sb review queue` lists the narrow card first, as ``reread``; editing that card ends the wait."""
+def test_retired_bridge_rows_are_ignored_and_not_queued_as_reread(tmp_path):
+    """Retired BRIDGE rows and waiting()/reread queue entries are no longer produced."""
     root, result = one_chunk(tmp_path, 'extends')
     assert result['status'] == 'applied'
-    [produced] = result['produced']
     now = reviews.now_local()
-    before = reviews.queue(root, now)
-    assert before['reread_count'] == 0
+    assert reviews.queue(root, now)['reread_count'] == 0
     existing = read_snapshot(root).cards[EXISTING]
     raw = (root / existing.path).read_text(encoding='utf-8')
     (root / existing.path).write_text(raw.replace('已有卡正文', '已有卡正文改了', 1), encoding='utf-8')
     after = reviews.queue(root, now)
-    assert after['reread_count'] == 1
-    [row] = [r for r in after['cards'] if r['kind'] == 'reread']
-    assert row['id'] == produced['id']
-    assert service.Service(root).status()['cross_domain']['waiting'] == 1
-    # looking at the narrow card is editing it: the wait ends
-    narrow = read_snapshot(root).cards[produced['id']]
-    narrow_raw = (root / narrow.path).read_text(encoding='utf-8')
-    (root / narrow.path).write_text(narrow_raw + '\nOne more reading pass.\n', encoding='utf-8')
-    assert reviews.queue(root, now)['reread_count'] == 0
+    assert after['reread_count'] == 0
+    assert 'waiting' not in service.Service(root).status()['cross_domain']
 
 
 def test_settle_gives_one_answer_for_every_level_and_both_domains():

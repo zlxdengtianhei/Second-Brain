@@ -38,9 +38,9 @@ def literal_parts(template):
 
 #: Rows of :mod:`secondbrain.pointers` a map build has to be able to draw: a pointer to a card of the fixture, and
 #: one at a card the vault no longer holds (its line is a placeholder). The pillar is the fixture's first.
-POINTER_ROWS = ({'kind': 'pointer', 'into': 'c001', 'domain': 'da', 'into_sha': 'x',
+POINTER_ROWS = ({'kind': 'pointer', 'into': 'c001', 'domain': 'da',
                  'at': '2026-10-13T09:00:00+00:00'},
-                {'kind': 'pointer', 'into': 'gone_card', 'domain': 'da', 'into_sha': 'x',
+                {'kind': 'pointer', 'into': 'gone_card', 'domain': 'da',
                  'at': '2026-10-13T09:00:00+00:00'})
 
 

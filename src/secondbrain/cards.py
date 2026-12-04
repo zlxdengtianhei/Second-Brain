@@ -13,6 +13,8 @@ ignores. The diagram section is filled only from the diagram step's output
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -20,6 +22,37 @@ import yaml
 
 from . import levels
 from .rendering import normalize_markdown
+
+#: Frontmatter keys that encode a card's current vault placement rather than its knowledge content.
+PLACEMENT_KEYS = frozenset({'domain', 'pillar', 'topic'})
+
+
+def content_digest(raw: bytes | str) -> str:
+    """Content sha256 of a card independent of its vault placement.
+
+    Removes ``domain``, ``pillar`` and ``topic`` from frontmatter (and normalizes the
+    domain-scoped ``flashcards/<domain>`` tag to ``flashcards``) before hashing the
+    canonical frontmatter plus body. Moving a card between pillars or domains keeps
+    :func:`content_digest` strictly unchanged; editing the body, title, propositions,
+    essence, relations, sources or non-placement metadata always changes it.
+    """
+    from .vault import parse_note
+    data = raw.encode('utf-8') if isinstance(raw, str) else bytes(raw)
+    fm, body = parse_note(data)
+    domain = fm.get('domain') if isinstance(fm.get('domain'), str) else None
+    domain_tag = f'flashcards/{domain}' if domain else None
+    norm_fm: dict = {}
+    for k, v in fm.items():
+        if k in PLACEMENT_KEYS:
+            continue
+        if k == 'tags' and domain_tag is not None:
+            if isinstance(v, list):
+                v = ['flashcards' if t == domain_tag else t for t in v]
+            elif v == domain_tag:
+                v = 'flashcards'
+        norm_fm[k] = v
+    canonical = json.dumps(norm_fm, sort_keys=True, ensure_ascii=False, default=str) + '\n---\n' + body
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 HEADINGS = {
     'zh': {'essence': '本质', 'propositions': '命题', 'diagram': '图',

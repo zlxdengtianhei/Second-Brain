@@ -127,11 +127,11 @@ def test_the_undo_turns_written_strong_bridges_weak_on_both_ends(tmp_path):
         assert 'same_concept_as::' not in cards[cid].body
     assert any(r['type'] == 'similar_to' and r['target'] == EXISTING for r in cards[narrow].fm['relations'])
     assert 'similar_to::' in cards[narrow].body
-    # the bridge rows follow, and the retyping is not taken for a change of what the canonical card says
+    # pointers.jsonl only keeps POINTER rows (no retired BRIDGE rows)
     rows = pointers.load(root)
-    assert [r['type'] for r in rows if r['kind'] == 'bridge'] == ['similar_to']
+    assert rows == []
     cross = service.Service(root).status()['cross_domain']
-    assert (cross['strong'], cross['weak'], cross['waiting'], cross['strong_type']) == (0, 1, 0, False)
+    assert (cross['strong'], cross['weak'], cross['strong_type']) == (0, 1, False)
     validate_catalog(catalog_of(root))
     assert read_snapshot(root).cards[narrow].domain == OTHER_DOMAIN
 

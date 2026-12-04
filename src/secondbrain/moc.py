@@ -801,16 +801,17 @@ def build_mocs(snapshot, *, affected_domains=None, pointers=None):
                                "detail": "domain is not in catalog.domains"})
                 continue
             scoped.add(moc)
-    # one concept, one description, in another domain: a pointer names the canonical card by its title, so a map
-    # that holds a pointer at a card which changed since is built again (the caller named another domain)
+    # A domain that holds a pointer to a card in an affected domain (or to a missing card) must be
+    # rebuilt too, because its pillar page reads the canonical card's title and essence directly.
     if pointers is None:
         from . import pointers as pointer_store
         pointers = pointer_store.load(snapshot.root) if getattr(snapshot, 'root', None) else []
+    affected_set = set(affected_domains) if affected_domains is not None else None
     for row in pointers:
         if row.get('kind') != 'pointer':
             continue
         card = snapshot.cards.get(row.get('into'))
-        if card is not None and card.sha256 == row.get('into_sha'):
+        if affected_set is not None and card is not None and card.domain not in affected_set:
             continue
         moc = domain_to_moc.get(row.get('domain'))
         if moc is not None:
