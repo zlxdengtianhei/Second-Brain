@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import yaml
 
 from . import levels
-from .rendering import normalize_markdown
+from .rendering import normalize_markdown, normalize_math
 
 #: Frontmatter keys that encode a card's current vault placement rather than its knowledge content.
 PLACEMENT_KEYS = frozenset({'domain', 'pillar', 'topic'})
@@ -128,6 +128,11 @@ def _one_line(text: str) -> str:
     string literal, or input such as ``3  10 -2`` read with ``split()``).
     """
     return re.sub(r'[ \t]*(?:\r\n|\r|\n)+[ \t]*', ' ', str(text)).strip()
+
+
+def _patch_line(text: str) -> str:
+    """One-line card text with LaTeX math normalized idempotently (preserves ``$...$`` and repairs bare math)."""
+    return normalize_math(_one_line(text))[0]
 
 
 def render_body(fields: dict, relations: list[Relation], *, language: str = 'en',
@@ -443,8 +448,8 @@ def patch(raw: bytes, *, taken: dict, add_props=(), replace_props=None, add_flas
     start, end = section_range(h['propositions'])
     numbered = [i for i in range(start + 1, end) if _PROPOSITION.match(lines[i].strip())]
     for number, text in replace_props.items():
-        lines[numbered[number - 1]] = f'- P{number}. {_one_line(text)}'
-    fresh = [f'- P{n}. {_one_line(t)}' for n, t in enumerate(add_props, len(props) + 1)]
+        lines[numbered[number - 1]] = f'- P{number}. {_patch_line(text)}'
+    fresh = [f'- P{n}. {_patch_line(t)}' for n, t in enumerate(add_props, len(props) + 1)]
     lines[end:end] = fresh
     if add_flashcards or replace_flashcards:
         fc_heading = f'## {h["flashcards"]}'
@@ -452,13 +457,13 @@ def patch(raw: bytes, *, taken: dict, add_props=(), replace_props=None, add_flas
             start, end = section_range(h['flashcards'])
             asked = [i for i in range(start + 1, end) if lines[i].strip()]  # one review card a line (patchable)
             for number, card in replace_flashcards.items():
-                lines[asked[number - 1]] = f'{_one_line(card["q"])}::{_one_line(card["a"])}'
-            lines[end:end] = [f'{_one_line(c["q"])}::{_one_line(c["a"])}' for c in add_flashcards]
+                lines[asked[number - 1]] = f'{_patch_line(card["q"])}::{_patch_line(card["a"])}'
+            lines[end:end] = [f'{_patch_line(c["q"])}::{_patch_line(c["a"])}' for c in add_flashcards]
         elif add_flashcards:
             if lines and lines[-1] != '':
                 lines.append('')
             lines.append(fc_heading)
-            lines.extend(f'{_one_line(c["q"])}::{_one_line(c["a"])}' for c in add_flashcards)
+            lines.extend(f'{_patch_line(c["q"])}::{_patch_line(c["a"])}' for c in add_flashcards)
             lines.append('')
     new_body = '\n'.join(lines)
     head = raw[:len(raw) - len(body.encode('utf-8'))]

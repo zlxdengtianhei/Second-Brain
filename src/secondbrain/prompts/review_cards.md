@@ -27,7 +27,7 @@ Notes go on the card they are about; they are recorded for the owner and shown t
 
 `overlap` and `with`, on every accepted card: how much it repeats the existing cards, with `with` naming the existing cards (ids from `candidate_cards`) it is compared with. You decide this for the card against the vault; the program then acts on it:
 - `same`: the card is not written; the cards in `with` already ask for everything it would. Say in the reason where they hold it. (When the card it repeats stands in another domain, it is not written either, and the program puts a pointer to that one card on the pillar page of this card's domain: one concept, one description.)
-- `extends`: what the card adds (its propositions, word for word) goes into the one card in `with`, which keeps its own words; review cards are appended wholesale by the program without deduplication; the card must link that card.
+- `extends`: what the card adds (its propositions, word for word) goes into the one card in `with`, which keeps its own words; review cards are appended wholesale by the program without deduplication; the card must link that card. Do NOT judge a single-tool/single-product profile card (e.g., FAISS overview) or a standalone core-mechanism card (e.g., `[CLS]` readout and pooling) as `extends` of a multi-tool comparison table or multi-usage overview card; keep it `distinct` and link it via `part_of` or `example_of`.
 - `distinct`: the card is written; `with` may name the related existing cards or be empty.
 
 Across two domains (Scheme 2 — single canonical card + pointer), judge the level by the card's propositions only (not review cards and not setting):
@@ -43,7 +43,7 @@ This reading is for a card of another domain only. Inside one domain the definit
 
 A relation note of the card saying that the other card "already covers" it, or that the two "measure the same thing", points to `same` or `extends`. A level is never a reason to revise: revise only when the card itself is wrong; judge its level once it is right.
 
-`conflicts`, on any card: when the chunk or the card disagrees with an existing card on a fact (a number, a definition, a direction, a claim one of them gets wrong), add `{"with": "<existing id>", "detail": "<what each says, and which the chunk supports>"}`. The card's own `conflicts` come from the producer and are recorded anyway; repeat the ones you confirm, with your own detail. A conflict does not change your decision; the program records it for the owner, who settles it. Do not merge or correct the existing card.
+`conflicts`, on any card: when the chunk or the card disagrees with an existing card on a fact (a number, a definition, a direction, a claim one of them gets wrong), add `{"with": "<existing id>", "detail": "<what each says, and which the chunk supports>"}`. The card's own `conflicts` come from the producer and are recorded anyway; repeat the ones you confirm, with your own detail. A conflict does not change your accept/revise decision; the program records it for the owner, who settles it. Whenever a card has a factual conflict with an existing card, judge `overlap` as `distinct` (do not merge via `extends` or drop via `same`), so the conflicting card stands on its own for human adjudication. Do not merge or correct the existing card.
 
 For each proposed new topic (`candidate.new_topics`) decide `accept` or `revise`: is the boundary clear, is it really missing from the taxonomy (not a synonym or a sub-case of an existing topic), and would more than this one card belong there over time?
 

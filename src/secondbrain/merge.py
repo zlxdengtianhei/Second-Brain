@@ -474,7 +474,7 @@ def _apply_card_ops(
             raise MergeError(f'canonical card lacks section for field {field_name!r}')
         start, end, _ = bounds
         old_val = '\n'.join(lines[start + 1:end]).strip()
-        new_clean = cardfmt._one_line(new_val)
+        new_clean = cardfmt._patch_line(new_val)
         if old_val != new_clean:
             lines[start + 1:end] = [new_clean]
             ops.append({'op': 'set_field', 'field': field_name, 'before': old_val, 'after': new_clean})
@@ -490,7 +490,7 @@ def _apply_card_ops(
 
         rep_items = list(replace_props.items()) if isinstance(replace_props, Mapping) else list(replace_props)
         for key, new_text in rep_items:
-            new_clean = cardfmt._one_line(new_text)
+            new_clean = cardfmt._patch_line(new_text)
             if isinstance(key, int):
                 if not 1 <= key <= len(prop_indices):
                     raise MergeError(f'replace_prop index P{key} out of range 1..{len(prop_indices)}')
@@ -510,7 +510,7 @@ def _apply_card_ops(
         next_num = len(prop_texts) + 1
         fresh_lines: list[str] = []
         for p in add_props:
-            clean = cardfmt._one_line(p)
+            clean = cardfmt._patch_line(p)
             if not clean or clean in existing_props:
                 continue
             existing_props.add(clean)
@@ -533,8 +533,8 @@ def _apply_card_ops(
                     existing_fc_lines.add(s)
         to_add_fc: list[tuple[str, str]] = []
         for fc in add_flashcards:
-            q = cardfmt._one_line(fc['q'])
-            a = cardfmt._one_line(fc['a'])
+            q = cardfmt._patch_line(fc['q'])
+            a = cardfmt._patch_line(fc['a'])
             line_str = f'{q}::{a}'
             if not q or not a or line_str in existing_fc_lines:
                 continue

@@ -630,3 +630,131 @@ def test_judge_probe_p6b_cross_domain_same_home_new_domain_relocates_canonical(t
         assert len(hook_calls) == 1
     finally:
         placement._RELOCATE_HOOKS.remove(_spy)
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 Fix 2: Conflict vs Merge Hard Mutual Exclusion + LaTeX Patch Fidelity
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('conflict_by,overlap_verdict', [
+    ('producer', 'extends'),
+    ('reviewer', 'extends'),
+    ('reviewer', 'same'),
+])
+def test_wave3_conflict_forbids_merge_and_same_drop_with_real_card_id(tmp_path, monkeypatch, conflict_by, overlap_verdict):
+    """Any card with a factual conflict against target must NEVER merge or be dropped/pointed into target."""
+    from secondbrain import cards as cardfmt, layout as layouts
+    from secondbrain.executors import FakeExecutor
+    from tests.ingest_helpers import SOURCE_NAME, keep_all, with_diagrams, CARDS
+    from tests.helpers import DOMAIN, EXISTING, PILLAR, TOPIC
+    from tests.test_cross_domain_bridge import ORDER_QUOTE, is_source_check_task
+    from tests.test_invariants import SOURCE
+
+    root = _make_ingest_judge_vault(tmp_path, monkeypatch)
+    snap_before = vault.read_snapshot(root)
+    knowledge_digest_before = ingest.content_digest(snap_before.cards[EXISTING])
+    props_before = cardfmt.propositions_of(snap_before.cards[EXISTING].body)
+    fcs_before = cardfmt.flashcards_of(snap_before.cards[EXISTING].body)
+
+    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+    conflict_detail = 'Existing card says no persistence; source says .faiss/.pkl files persist.'
+    c_new = {
+        **CARDS['queue-order'],
+        'slug': 'faiss-persist',
+        'title': 'FAISS 持久化机制',
+        'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC,
+        'propositions': ['FAISS 可保存为 .faiss 与 .pkl 文件实现持久化。'],
+        'flashcards': [{'q': 'FAISS 如何持久化？', 'a': '保存为 .faiss 与 .pkl 文件。'}],
+        'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'same tool'}],
+        'source_quotes': [ORDER_QUOTE],
+        **({'conflicts': [{'with': EXISTING, 'detail': conflict_detail}]} if conflict_by == 'producer' else {}),
+    }
+
+    def producer(task):
+        text = task.packet['chunk']['text']
+        if ORDER_QUOTE in text:
+            return {'cards': [c_new], 'new_topics': [], 'coverage': [
+                {'source_quote': ORDER_QUOTE, 'disposition': 'card', 'cards': ['faiss-persist'], 'reason': 'r'},
+                {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+        return {'cards': [], 'new_topics': [], 'coverage': [
+            {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+
+    def reviewer(task):
+        if is_source_check_task(task):
+            return keep_all(task.packet)
+        row = {
+            'slug': 'faiss-persist', 'decision': 'accept', 'overlap': overlap_verdict,
+            'with': [EXISTING], 'reason': 'same tool but conflicts',
+        }
+        if conflict_by == 'reviewer':
+            row['conflicts'] = [{'with': EXISTING, 'detail': conflict_detail}]
+        return {'cards': [row], 'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+
+    job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
+    final = ingest.advance(root, job['job_id'],
+                           producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
+                           reviewer=FakeExecutor('claude-test', responder=reviewer))
+    assert final['status'] == 'applied'
+
+    snap_after = vault.read_snapshot(root)
+    # 1. Target card was NOT merged into: knowledge content_digest, propositions & flashcards unchanged, zero merge_ledger entries
+    assert ingest.content_digest(snap_after.cards[EXISTING]) == knowledge_digest_before
+    assert cardfmt.propositions_of(snap_after.cards[EXISTING].body) == props_before
+    assert cardfmt.flashcards_of(snap_after.cards[EXISTING].body) == fcs_before
+    assert merge.active_merges(root) == []
+
+    # 2. Conflicting card written as an independent needs-review card with 'conflict' review_reason
+    new_cards = [c for cid, c in snap_after.cards.items() if cid not in snap_before.cards]
+    assert len(new_cards) == 1
+    written_card = new_cards[0]
+    assert written_card.fm.get('status') == 'needs-review'
+    assert 'conflict' in (written_card.fm.get('review_reason') or [])
+
+    # 3. conflicts.jsonl has a REAL non-null card id matching the newly written independent card & remains open
+    lay = layouts.of(root)
+    c_rows = [json.loads(line) for line in (root / lay.conflicts).read_text(encoding='utf-8').splitlines() if line.strip()]
+    assert len(c_rows) == 1
+    assert c_rows[0]['card'] == written_card.id
+    assert c_rows[0]['with'] == EXISTING
+    open_rows = ingest.open_conflicts(root, snap_after)
+    assert len(open_rows) == 1 and open_rows[0]['card'] == written_card.id
+
+
+def test_wave3_cards_patch_and_merge_preserve_and_normalize_latex(tmp_path):
+    """cards.patch and merge._apply_card_ops preserve $...$ delimiters and repair bare math idempotently."""
+    from secondbrain import cards as cardfmt
+    raw = (
+        '---\nid: kc_cls\ntitle: BERT 输出读出\ndomain: rag\npillar: 表示\ntopic: 表示\n'
+        'tags:\n  - review\n  - flashcards/rag\n---\n'
+        '## 本质\n读取顶层表示。\n\n## 命题\n- P1. 原始命题。\n\n## 复习卡\n旧问？::旧答。\n'
+    ).encode('utf-8')
+
+    add_props = [
+        '取顶层向量 $h_{CLS}$ 并经线性分类头计算 $y = W h_{CLS} + b$。',
+        '裸写 h_CLS 与 w^Tx + b 自动补全公式定界符。',
+    ]
+    replace_props = {1: '原始命题更新：权重 $w^Tx + b$ 保留定界符。'}
+    add_fcs = [{'q': '线性头公式 $y = W h_{CLS} + b$ 中 $h_{CLS}$ 是什么？', 'a': '顶层 [CLS] 向量 $h_{CLS}$。'}]
+    taken = {'propositions': add_props, 'replace': [{'proposition': 'P1', 'by': replace_props[1]}], 'flashcards': add_fcs}
+
+    patched = cardfmt.patch(
+        raw, taken=taken, add_props=add_props, replace_props=replace_props,
+        add_flashcards=add_fcs, language='zh',
+    ).decode('utf-8')
+    assert '$h_{CLS}$' in patched
+    assert '$y = W h_{CLS} + b$' in patched
+    assert '$w^Tx + b$' in patched
+    assert '裸写 $h_{CLS}$ 与 $w^Tx + b$' in patched
+
+    # Same guarantees in merge._apply_card_ops (used by ingest._apply_job) + T1 roundtrip!
+    merged_bytes, ops = merge._apply_card_ops(
+        raw, merge_id='m-latex', add_props=add_props, replace_props=replace_props,
+        add_flashcards=add_fcs, language='zh',
+    )
+    merged_text = merged_bytes.decode('utf-8')
+    assert '$h_{CLS}$' in merged_text
+    assert '$y = W h_{CLS} + b$' in merged_text
+    assert '$w^Tx + b$' in merged_text
+    assert '裸写 $h_{CLS}$ 与 $w^Tx + b$' in merged_text
+    restored, conflicts = merge._invert_card_ops(merged_bytes, ops, merge_id='m-latex')
+    assert conflicts == []
+    assert cardfmt.content_digest(restored) == cardfmt.content_digest(raw)

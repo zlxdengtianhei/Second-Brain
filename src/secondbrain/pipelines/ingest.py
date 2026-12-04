@@ -2196,24 +2196,37 @@ def _domains(entries: list, cards: dict, vault: dict):
     return domain_of
 
 
+def _conflict_pairs(settled: list[dict]) -> set[tuple[str, str]]:
+    """``{(slug, target_id)}`` pairs with open factual conflicts reported by producer or reviewer."""
+    return {
+        (row['slug'], row['with'])
+        for o in settled
+        for row in (o.get('conflicts') or ())
+        if isinstance(row, dict) and row.get('slug') and row.get('with')
+    }
+
+
 def _for_merge(root: Path, packet: dict, routed: list[dict]) -> list[dict]:
     """``routed`` with ``repeats`` cut to the patch set the merge check composes patches for.
 
     A card that extends an existing card is in it only when the job merges
-    (``merge_into_existing``) and that card exists and can take a patch
-    (:func:`secondbrain.cards.patchable`); any other is written next to it,
-    needs-review (:func:`_repeat_fates`).
+    (``merge_into_existing``), that card exists and can take a patch
+    (:func:`secondbrain.cards.patchable`), and the pair has no factual conflict;
+    any other is written next to it, needs-review (:func:`_repeat_fates`).
     """
     if not _merging(packet):
         return [{**o, 'repeats': {}} for o in routed]
     if not any(o.get('repeats') for o in routed):
         return routed
     snapshot = read_snapshot(root)
+    conflicts = _conflict_pairs(routed)
 
-    def takes(card):
+    def takes(slug, card):
         old = snapshot.cards.get(card['_with'])
+        if (slug, card['_with']) in conflicts:
+            return False
         return old is not None and cardfmt.patchable(old.body) is None and not card.get('_given_up')
-    return [{**o, 'repeats': {s: c for s, c in (o.get('repeats') or {}).items() if takes(c)}} for o in routed]
+    return [{**o, 'repeats': {s: c for s, c in (o.get('repeats') or {}).items() if takes(s, c)}} for o in routed]
 
 
 def _unaccepted_topics(root, state, base: str, upto_round: int) -> dict:
@@ -3337,9 +3350,42 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     outcomes = {**outcomes, **_fate_outcomes(entries, chunks_settled, fates, ran, _vault_domains(root))}
     recorded_fates = {s: e['data'] for s, e in decisions.values(entries, 'outcome.program').items() if s in fates}
     accepted = [(o['chunk'], s, _final_card(entries, s, c)) for o in settled for s, c in o['accepted'].items()]
-    accepted += [(o['chunk'], s, {**_final_card(entries, s, c), '_not_merged': fates[s]['reason']})
+    accepted += [(o['chunk'], s, {**_final_card(entries, s, c), '_not_merged': fates[s]['reason'],
+                                  **({'_conflict': True} if fates[s].get('conflict') else {})})
                  for o in settled for s, c in o.get('repeats', {}).items()
                  if fates[s]['how'] == 'written']
+    # Hard mutual exclusion between factual conflicts and same-drop/pointer: never drop or pointer-only a card
+    # that conflicts with its target; write it as an independent needs-review card so conflicts.jsonl gets a real id.
+    conflict_pairs = _conflict_pairs(settled)
+    if conflict_pairs:
+        chunk_cards_by_slug = {s: c for o in chunks_settled for s, c in (o.get('accepted') or {}).items()}
+        rescued_slugs: set[str] = set()
+        cleaned_settled = []
+        for o in settled:
+            kept_dups = []
+            for d in o.get('duplicates') or []:
+                slug_c = d.get('slug')
+                w_list = d.get('with') or []
+                hit = next((w for w in w_list if isinstance(slug_c, str) and (slug_c, w) in conflict_pairs), None)
+                if hit is not None and (d.get('by') == 'reviewer' or d.get('how') == 'point') \
+                        and slug_c in chunk_cards_by_slug and slug_c not in rescued_slugs:
+                    rescued_slugs.add(slug_c)
+                    reason_c = f'factual conflict with {hit}; cannot drop or point conflicting card'
+                    decisions.record(
+                        entries, 'outcome.program', slug_c,
+                        {'outcome': 'write', 'how': 'written', 'target': hit, 'chunk': o['chunk'], 'reason': reason_c},
+                        role='program', slot='write',
+                    )
+                    outcomes[slug_c] = 'write'
+                    accepted.append((
+                        o['chunk'], slug_c,
+                        {**_final_card(entries, slug_c, chunk_cards_by_slug[slug_c]),
+                         '_with': hit, '_reason': reason_c, '_not_merged': reason_c, '_conflict': True},
+                    ))
+                    continue
+                kept_dups.append(d)
+            cleaned_settled.append({**o, 'duplicates': kept_dups})
+        settled = cleaned_settled
     pending = [p for o in settled for p in o['pending']]
     held = {x: c for o in settled for x, c in o.get('repeats', {}).items()}
     pending += [{'slug': s, 'title': held[s]['title'], 'chunk': r['chunk'], 'reason': r.get('reason')}
@@ -4156,6 +4202,7 @@ def _repeat_fates(root: Path, state: dict, packet: dict, settled: list[dict], ch
     disputes = (check or {}).get('disputes') or {}
     held = (check or {}).get('held') or {}
     entries = state.get('decisions') or []
+    conflicts = _conflict_pairs(settled)
     out = {}
     for o in settled:
         for slug, card in (o.get('repeats') or {}).items():
@@ -4173,7 +4220,10 @@ def _repeat_fates(root: Path, state: dict, packet: dict, settled: list[dict], ch
                 fate['home'] = settled_bridge['home']
                 fate['cross_domain'] = True
                 fate['reason'] = settled_bridge['reason']
-            if card.get('_given_up'):
+            if (slug, target) in conflicts:
+                fate.update(how='written', conflict=True,
+                            reason=f'factual conflict with {target}; cannot merge conflicting card into target')
+            elif card.get('_given_up'):
                 fate.update(how='pending', reason=card['_given_up'])
             elif slug in disputes:
                 fate.update(how='pending', reason=f'the merge check could not add it to {target}: {disputes[slug]}')
@@ -4221,8 +4271,10 @@ def _final_card(entries: list, slug: str, card: dict) -> dict:
 
 def _review_reasons(card: dict) -> list[str]:
     """Why a card is written ``needs-review``: the source is unclear (the producer's flag, accepted by the reviewer),
-    a possible repeat of an existing card that could not take it (the outcome table)."""
+    a factual conflict with an existing card, a possible repeat of an existing card that could not take it, or a
+    dangling link."""
     return [reason for reason, why in (('source_unclear', card.get('status') == 'needs-review'),
+                                       ('conflict', bool(card.get('_conflict'))),
                                        ('possible_repeat', bool(card.get('_with'))),
                                        ('dangling_link', bool(card.get('_unlinked')))) if why]
 

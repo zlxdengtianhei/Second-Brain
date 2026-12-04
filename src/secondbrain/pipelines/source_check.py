@@ -409,11 +409,12 @@ def lost(propositions: list, flashcards: list, patch: dict) -> list[str]:
 
     Review cards are decoupled from merge refusal checks and appended wholesale (skipping verbatim identical lines).
     """
+    from ..rendering import normalize_math
     have = {_key(p) for p in propositions or []}
     out = []
     for text in list(patch.get('propositions') or []) + [r.get('by') for r in patch.get('replace') or []
                                                          if isinstance(r, dict)]:
-        if _key(text) not in have:
+        if _key(text) not in have and _key(normalize_math(str(text))[0]) not in have:
             out.append(f'proposition {text!r}')
     return out
 
