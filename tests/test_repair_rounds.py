@@ -19,7 +19,7 @@ from secondbrain import budget, config, runner
 from secondbrain.config import ReviewPolicy
 from secondbrain.executors import FakeExecutor
 from secondbrain.export import pipeline as export
-from secondbrain.pipelines import ingest, split
+from secondbrain.pipelines import ingest
 from tests.helpers import EXISTING
 from tests.ingest_helpers import keep_all
 from tests.test_classification import ready
@@ -30,8 +30,8 @@ ROUNDS = ReviewPolicy().max_repair_rounds
 
 #: role name -> its budget of content repair rounds (``max_repair_rounds``, or none: it is never sent back to answer
 #: again with a reason; a dispute's judgement again is itself one of the merge check's rounds)
-REPAIRS = {'chunk producer': ROUNDS, 'chunk reviewer': ROUNDS, 'merge check': ROUNDS, 'split producer': ROUNDS,
-           'split reviewer': ROUNDS, 'dispute re-judge': 0, 'context note': 0, 'diagram': 0, 'note check': 0}
+REPAIRS = {'chunk producer': ROUNDS, 'chunk reviewer': ROUNDS, 'merge check': ROUNDS,
+           'dispute re-judge': 0, 'context note': 0, 'diagram': 0, 'note check': 0}
 
 
 def test_every_role_has_its_repair_budget_in_the_role_table():
@@ -82,14 +82,6 @@ def merge_rounds(tmp_path):
     return asked
 
 
-def split_rounds(tmp_path):
-    root, job_id, _ = job(tmp_path, n_props=11)
-    seen = []
-    run(root, job_id, reviewer(split_review=lambda p: {'decision': 'revise', 'restates': True, 'reason': 'P2 again'}),
-        producer(seen=seen))
-    return [t.chunk for t in seen if split.is_slot(t.chunk.split('.')[0])]
-
-
 def export_rounds(tmp_path, root):
     """The reviewer sends a paragraph of unit u01 back every round: its writer answers again each round."""
     config.set_review_policy(ReviewPolicy())
@@ -130,7 +122,7 @@ def maintenance_rounds(tmp_path):
     return asked
 
 
-PLACES = {'chunk': chunk_rounds, 'merge check': merge_rounds, 'split': split_rounds,
+PLACES = {'chunk': chunk_rounds, 'merge check': merge_rounds,
           'maintenance': maintenance_rounds, 'export': None}
 
 
@@ -143,5 +135,5 @@ def test_each_place_repairs_while_the_one_function_says_rounds_are_left(tmp_path
         monkeypatch.setattr(budget, 'rounds_left', lambda used, allowed: 0)
     asked = export_rounds(tmp_path, root) if place == 'export' else PLACES[place](tmp_path / place.replace(' ', '_'))
     assert len(asked) == (1 if broken else 1 + ROUNDS), asked
-    if place in ('chunk', 'split', 'merge check'):
+    if place in ('chunk', 'merge check'):
         assert Counter('.r' in a for a in asked)[True] == (0 if broken else ROUNDS)

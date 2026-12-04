@@ -181,8 +181,7 @@ def test_review_candidates_show_each_existing_card_once_at_the_full_view(tmp_pat
     lantern = table['card_lantern']
     assert lantern == {'id': 'card_lantern', 'title': 'Lantern queues in brief', 'domain': DOMAIN,
                        'pillar': PILLAR, 'topic': TOPIC, 'essence': 'A lantern queue keeps arrival order.',
-                       'propositions': ['Items keep arrival order.', 'Readers skip ahead by lit markers.'],
-                       'flashcards': [{'q': 'What is it?', 'a': 'A lantern queue keeps arrival order.'}]}
+                       'propositions': ['Items keep arrival order.', 'Readers skip ahead by lit markers.']}
 
 
 def test_review_candidates_past_the_budget_lose_view_levels_lowest_rank_first(tmp_path):

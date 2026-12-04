@@ -53,7 +53,7 @@ RATING_NAMES = {1: "again", 2: "hard", 3: "good", 4: "easy"}
 
 
 @dataclass(frozen=True)
-class ReviewPolicy:
+class SchedulePolicy:
     """Policy governing cross-domain scheduling, sibling burying, and notice emission."""
 
     cross_domain_bury: bool = True
@@ -62,6 +62,10 @@ class ReviewPolicy:
     new_per_day: int = DEFAULT_NEW_PER_DAY
     day_start_hour: int = DAY_START_HOUR
     mastered_days: float = MASTERED_STABILITY_DAYS
+
+
+#: Public alias for :class:`SchedulePolicy`.
+ReviewPolicy = SchedulePolicy
 
 _DEVICE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # use fullmatch: "$" would accept a trailing newline
 _LOG_NAME_RE = re.compile(r"events-.+\.(jsonl|md)")
@@ -713,7 +717,7 @@ def _apply_ordered(result: ReplayResult, ordered: Iterable[Event], day_start_hou
 
 
 def _scoped_state(result: ReplayResult, meta: CardMeta, domain: str) -> CardState | None:
-    """Return FSRS state for ``(domain, meta.id)``; falls back to legacy domain-less events on home domain."""
+    """Return FSRS state for ``(domain, meta.id)``; falls back to legacy domain-less events."""
     st = result.scoped_states.get((domain, meta.id))
     if st is not None:
         return st
@@ -721,9 +725,9 @@ def _scoped_state(result: ReplayResult, meta: CardMeta, domain: str) -> CardStat
         legacy = result.scoped_states.get(("", meta.id))
         if legacy is not None:
             return legacy
-        # Backwards compatibility with manually-constructed ReplayResult(states={...})
-        if not result.scoped_states and meta.id in result.states:
-            return result.states[meta.id]
+    # Backwards compatibility with manually-constructed ReplayResult(states={...}) lacking scoped_states
+    if not result.scoped_states and meta.id in result.states:
+        return result.states[meta.id]
     return None
 
 
@@ -1116,7 +1120,7 @@ def eligible_new(meta: CardMeta, domains: Sequence[str]) -> bool:
 def build_queue(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, *,
                 new_per_day: int | None = None, domains: Sequence[str] = (),
                 day_start_hour: int | None = None,
-                policy: ReviewPolicy | None = None) -> dict[str, Any]:
+                policy: SchedulePolicy | None = None) -> dict[str, Any]:
     """Due cards first, then new cards in prerequisite order, scoped per ``(domain, card_id)``.
 
     - Single-domain study (``len(domains) == 1``): uses ``(domain, card_id)`` independent FSRS
@@ -1543,7 +1547,7 @@ def queue_report(review_dir: Path, cards: Iterable[CardMeta], now: datetime, *,
                  limit: int | None = None, section: str = DEFAULT_REVIEW_SECTION,
                  taxonomy: Mapping[str, PillarInfo] | None = None,
                  cache_dir: Path | None = None,
-                 policy: ReviewPolicy | None = None) -> dict[str, Any]:
+                 policy: SchedulePolicy | None = None) -> dict[str, Any]:
     """Queue as JSON-ready data. With ``read_card`` each entry carries its questions.
 
     Pass ``taxonomy`` (from ``build_taxonomy``) so new cards come in the same order as in the

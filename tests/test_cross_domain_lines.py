@@ -44,7 +44,8 @@ def _parts(page):
 
 
 def test_a_bridge_says_where_the_two_cards_differ_and_the_review_path_names_the_other_domain(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
+    root, result = one_chunk(tmp_path, 'distinct', relations=[
+        {'type': 'similar_to', 'target': EXISTING, 'note': NOTE}])
     assert result['status'] == 'applied'
     [produced] = result['produced']
     snapshot = read_snapshot(root)
@@ -89,7 +90,8 @@ def test_a_card_without_a_bridge_or_pointer_gets_no_cross_domain_line(tmp_path):
 def test_the_writer_is_shown_the_other_domain_and_both_pages_carry_the_line_in_either_mode(tmp_path):
     """A whole job: the writer's packet holds the bridge (card, domain, what it says, where it differs), whatever
     runs it, and the pages written at the end carry the program's line in the drill-down and the review path."""
-    root, result = one_chunk(tmp_path, 'extends')
+    root, result = one_chunk(tmp_path, 'distinct', relations=[
+        {'type': 'similar_to', 'target': EXISTING, 'note': NOTE}])
     seen = []
 
     def spy(task):
@@ -117,7 +119,8 @@ def _back_up(root):
 
 
 def test_the_review_page_ties_a_bridge_to_the_card_of_the_other_domain(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
+    root, result = one_chunk(tmp_path, 'distinct', relations=[
+        {'type': 'similar_to', 'target': EXISTING, 'note': NOTE}])
     [produced] = result['produced']
     back = _back_up(root)
     line = next(x for x in back.splitlines() if 'Across domains' in x)
@@ -141,9 +144,10 @@ def test_a_vault_with_no_bridge_or_pointer_has_no_cross_domain_line(tmp_path):
 
 
 def test_the_review_page_ties_the_narrow_card_to_the_canonical_card_of_the_first_domain(tmp_path):
-    """The other end of the bridge: the narrow card (once confirmed, so that it is in today's queue) names the
+    """The other end of the bridge: the linked card (once confirmed, so that it is in today's queue) names the
     canonical card of the first domain, and where the two differ."""
-    root, result = one_chunk(tmp_path, 'extends')
+    root, result = one_chunk(tmp_path, 'distinct', relations=[
+        {'type': 'similar_to', 'target': EXISTING, 'note': NOTE}])
     [produced] = result['produced']
     path = root / read_snapshot(root).cards[produced['id']].path
     path.write_text(path.read_text(encoding='utf-8').replace('status: needs-review', 'status: confirmed'),

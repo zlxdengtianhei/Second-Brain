@@ -125,7 +125,7 @@ def test_render_gives_back_the_text_a_run_was_given(runs):
         kind, _, _ = replay.parse(text)
         kinds.add(kind + (' focused' if replay.PARTS['focused'] in text else ''))
         assert replay.render(text) == text, path.name
-    assert kinds >= {'review', 'review focused', 'split', 'merge'}, kinds
+    assert kinds >= {'review', 'review focused', 'merge'}, kinds
 
 
 def one_of(runs, kind, focused=False):
@@ -148,13 +148,6 @@ def test_read_prints_refused_for_an_answer_the_program_refuses(runs):
                         ({**good, 'cards': 'all accepted'}, 'cards')):
         [line] = replay.read(task, broken)
         assert line.startswith('REFUSED\t') and why in line, line
-    split_task = one_of(runs, 'split')
-    card = replay.parse(split_task)[2]['card']
-    matches = [{'proposition': f'P{i}', 'existing': None} for i in range(1, len(card['propositions']) + 1)]
-    [line] = replay.read(split_task, {'decision': 'accept', 'restates': True, 'reason': 'ok', 'matches': matches})
-    assert line.startswith('REFUSED\t') and 'restates' in line, line
-    [line] = replay.read(split_task, {'decision': 'accept', 'restates': False, 'reason': 'ok', 'matches': matches})
-    assert line.split('\t')[1] == 'accept'
 
 
 def test_read_applies_the_focused_rounds_rule(runs):

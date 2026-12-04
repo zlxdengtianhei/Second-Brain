@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import cards as cardfmt
 from . import config
@@ -105,7 +106,7 @@ def status(root: Path, now: datetime) -> dict:
 
 
 def queue(root: Path, now: datetime, *, new_per_day: int | None = None, domains=(), limit: int | None = None,
-          questions: bool = False, section: str | None = None, snapshot=None, policy=None) -> dict:
+          questions: bool = False, section: str | None = None, snapshot=None, policy: Any = None) -> dict:
     """`sb review queue`; the daily review page passes the snapshot it already read."""
     rr = _registry()
     snapshot = snapshot or read_snapshot(root)

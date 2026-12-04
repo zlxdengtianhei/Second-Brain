@@ -317,7 +317,7 @@ def test_invalid_output_is_returned_with_errors_and_does_not_spend_a_repair_roun
     assert len(seen['producer']) == 3
     retry_prompt = seen['producer'][1].prompt
     assert 'rejected by the validator' in retry_prompt
-    for needle in ('not a verbatim slice', 'flashcards must hold 2-4'):
+    for needle in ('not a verbatim slice',):
         assert needle in retry_prompt
     # the "/" in the title is not refused any more: the program writes it full width and records it (answerfix)
     assert 'not allowed in file names' not in retry_prompt
@@ -349,7 +349,7 @@ def test_validation_rejects_bad_candidates(tmp_path):
     assert check(first_candidate())
     cases = {
         'source_quotes': lambda c: c['cards'][0].update(source_quotes=['A lantern queue keeps every item in random order']),
-        'flashcards': lambda c: c['cards'][0].update(flashcards=c['cards'][0]['flashcards'] * 3),
+        'flashcards': lambda c: c['cards'][0].update(flashcards=[{'q': 'a::b', 'a': 'c'}]),
         'neither a topic': lambda c: c['cards'][0].update(topic='Unknown topic'),
         'not a catalog domain': lambda c: c['cards'][0].update(domain='nowhere'),
         'already exists': lambda c: c['cards'][0].update(title='已有卡'),

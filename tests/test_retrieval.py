@@ -43,8 +43,9 @@ def test_each_view_level_holds_the_ones_before_it():
     assert shown['brief'] == {**shown['title'], 'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC,
                               'essence': 'Writers light a marker every eight items.'}
     assert shown['full'] == {**shown['brief'], 'propositions': ['A writer lights a marker every eight items.',
-                                                                'A reader holding a marker skips the items between.'],
-                             'flashcards': [{'q': 'How often is a marker lit?', 'a': 'Every eight items.'}]}
+                                                                'A reader holding a marker skips the items between.']}
+    assert cardfmt.view(LANTERN, 'full', include_flashcards=True)['flashcards'] == [
+        {'q': 'How often is a marker lit?', 'a': 'Every eight items.'}]
     assert shown['body'] == {**shown['brief'], 'body': LANTERN.body}
     with pytest.raises(ValueError, match='view level'):
         cardfmt.view(LANTERN, 'digest')
@@ -58,8 +59,8 @@ def test_the_essence_is_cut_and_a_card_out_of_format_shows_its_body_at_full():
     shown = cardfmt.view(legacy, 'full')
     assert shown['format'] == 'legacy' and shown['excerpt'].startswith('## Essence') and 'propositions' not in shown
     broken = card('demo_broken', 'Broken', 'e', ['one'])
-    broken = Card(**{**broken.__dict__, 'body': broken.body + 'a line without the separator\n'})
-    assert cardfmt.view(broken, 'full')['format'] == 'legacy'
+    broken = Card(**{**broken.__dict__, 'body': broken.body + '\n## Review cards\na line without the separator\n'})
+    assert cardfmt.view(broken, 'full', include_flashcards=True)['format'] == 'legacy'
 
 
 # --- routes --------------------------------------------------------------------------------------------------

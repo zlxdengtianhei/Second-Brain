@@ -19,21 +19,17 @@ RAW = ('---\nid: demo_card\ntitle: Card\nsources: []\nrelations: []\n---\n'
        '## Essence\nA card.\n\n## Propositions\n- P1. One.\n- P2. Two.\n\n## Review cards\nQ1?::A1.\n').encode()
 
 
-def test_cards_patch_refuses_to_write_a_card_that_lost_an_item_of_its_patch():
+def test_cards_patch_refuses_to_write_a_card_that_lost_a_proposition_of_its_patch():
     taken = {'propositions': ['Three.', 'Four.'], 'flashcards': [{'q': 'Q2?', 'a': 'A2.'}]}
     out = cardfmt.patch(RAW, taken=taken, add_props=['Three.', 'Four.'], add_flashcards=[{'q': 'Q2?', 'a': 'A2.'}])
     assert cardfmt.propositions_of(parse_note(out)[1])[-2:] == ['Three.', 'Four.']
     with pytest.raises(cardfmt.PatchLost, match=r"proposition 'Four\.'") as lost:  # one left out on the way
         cardfmt.patch(RAW, taken=taken, add_props=['Three.'], add_flashcards=[{'q': 'Q2?', 'a': 'A2.'}])
     assert lost.value.missing == ["proposition 'Four.'"]
-    with pytest.raises(cardfmt.PatchLost, match=r"review card 'Q2\?'"):
-        cardfmt.patch(RAW, taken=taken, add_props=['Three.', 'Four.'])
-    swap = {'flashcard_replace': [{'flashcard': 'Q1', 'q': 'Q1, fuller?', 'a': 'A1, and more.'}]}
-    with pytest.raises(cardfmt.PatchLost, match=r'which replaces Q1'):
-        cardfmt.patch(RAW, taken=swap)  # the swap is not made
-    assert b'Q1, fuller?::A1, and more.' in cardfmt.patch(RAW, taken=swap,
-                                                         replace_flashcards={1: {'q': 'Q1, fuller?',
-                                                                                 'a': 'A1, and more.'}})
+    rep = {'replace': [{'proposition': 'P1', 'by': 'One, fuller.'}]}
+    with pytest.raises(cardfmt.PatchLost, match=r"proposition 'One, fuller\.'"):
+        cardfmt.patch(RAW, taken=rep)  # the replacement is not made
+    assert b'- P1. One, fuller.' in cardfmt.patch(RAW, taken=rep, replace_props={1: 'One, fuller.'})
 
 
 def test_the_patch_it_takes_must_be_named():

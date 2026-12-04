@@ -150,13 +150,10 @@ def test_a_link_in_a_patchs_review_card_is_relinked(tmp_path):
     assert [u['link'] for u in done['links_unlinked'] if u.get('into') == EXISTING] == ['A card no one filed']
 
 
-def test_a_link_in_a_review_card_swap_is_relinked(tmp_path):
-    swap = {'flashcard': 'Q1', 'q': 'How does a reader pass old items?', 'a': f'By a jump ahead, as {NOBODY} says.'}
-    check = lambda p: keep_all(p, _patches={EXISTING: {'propositions': list(LANTERN['propositions']),  # noqa: E731
-                                                        'flashcards': list(LANTERN['flashcards']),
-                                                        'flashcard_replace': [swap]}})
-    done, _, flashcards = patching(tmp_path, check=check)
-    assert flashcards[0] == {'q': swap['q'], 'a': 'By a jump ahead, as A card no one filed says.'}
+def test_a_link_in_a_review_card_answer_is_relinked(tmp_path):
+    card = {'q': 'How does a reader pass old items?', 'a': f'By a jump ahead, as {NOBODY} says.'}
+    done, _, flashcards = patching(tmp_path, flashcards=[card])
+    assert {'q': card['q'], 'a': 'By a jump ahead, as A card no one filed says.'} in flashcards
     assert [u['link'] for u in done['links_unlinked'] if u.get('into') == EXISTING] == ['A card no one filed']
 
 
