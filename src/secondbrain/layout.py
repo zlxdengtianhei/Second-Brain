@@ -91,6 +91,11 @@ class VaultLayout:
         return f'{self.data}/secondbrain/placement_log.jsonl'
 
     @property
+    def merge_ledger(self) -> str:
+        """Append-only merge and split ledger (:mod:`secondbrain.merge`)."""
+        return f'{self.data}/secondbrain/merge_ledger.jsonl'
+
+    @property
     def review_events(self) -> str:
         return f'{self.data}/review_events.jsonl'
 

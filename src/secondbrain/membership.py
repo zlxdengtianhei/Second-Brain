@@ -216,8 +216,18 @@ def _overlap_relation_tags(card, snapshot) -> list[str]:
     return sorted(tags)
 
 
+def _resolve_ledger(snapshot, ledger_rows: Iterable[Mapping] | None) -> Sequence[Mapping]:
+    if ledger_rows is not None:
+        return list(ledger_rows)
+    root = getattr(snapshot, 'root', None)
+    if root is None:
+        return ()
+    from . import merge
+    return merge.load_ledger(root)
+
+
 def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
-                   ledger_rows: Iterable[Mapping] = (), *, language: str = 'zh') -> str | None:
+                   ledger_rows: Iterable[Mapping] | None = None, *, language: str = 'zh') -> str | None:
     """Return a concise one-sentence possible-overlap notice, or ``None`` for an independent card.
 
     Covers three overlap signals:
@@ -235,7 +245,8 @@ def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
     all_domains = domains_of(card.id, snapshot, pointer_rows)
     other_domains = [d for d in all_domains if d != card.domain]
 
-    merged_by_ledger = _has_active_merge(card.id, ledger_rows)
+    resolved_ledger = _resolve_ledger(snapshot, ledger_rows)
+    merged_by_ledger = _has_active_merge(card.id, resolved_ledger)
     distinct_sources = _distinct_source_count(card)
     is_multi_source = merged_by_ledger or distinct_sources >= 2
 

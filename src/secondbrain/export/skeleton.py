@@ -241,13 +241,15 @@ def build(snapshot, *, domain: str | None = None, moc: str | None = None, ids: l
         out_sections.append({'pillar': section['pillar'], 'order': section['order'], 'why': section['why'],
                              'units': section_units, 'residual': bool(section.get('residual'))})
 
+    from .. import merge as merge_store
+    ledger_rows = merge_store.active_merges(getattr(snapshot, 'root', None))
     cards = {
         c.id: _card_entry(
             c,
             via=member_by_card[c.id].via if c.id in member_by_card else 'home',
             home_domain=c.domain,
             language=language,
-            overlap_notice=membership.overlap_notice(c, snapshot, pointer_rows, language=language),
+            overlap_notice=membership.overlap_notice(c, snapshot, pointer_rows, ledger_rows, language=language),
         )
         for c in chosen
     }

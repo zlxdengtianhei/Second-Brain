@@ -59,12 +59,14 @@ def default_section() -> str:
     return cardfmt.HEADINGS[config.active().card_language]['flashcards']
 
 
-def card_metas(snapshot, pointer_rows=None) -> list:
-    from . import membership
+def card_metas(snapshot, pointer_rows=None, ledger_rows=None) -> list:
+    from . import membership, merge
     rr = _registry()
     if pointer_rows is None and getattr(snapshot, 'root', None) is not None:
         from . import pointers as pointer_store
         pointer_rows = pointer_store.load(snapshot.root)
+    if ledger_rows is None and getattr(snapshot, 'root', None) is not None:
+        ledger_rows = merge.active_merges(snapshot.root)
     lang = config.active().card_language
     out = []
     for card in snapshot.cards.values():
@@ -73,7 +75,7 @@ def card_metas(snapshot, pointer_rows=None) -> list:
                           if isinstance(r, dict) and isinstance(r.get('type'), str)
                           and isinstance(r.get('target'), str))
         doms = membership.domains_of(card.id, snapshot, pointer_rows)
-        notice = membership.overlap_notice(card, snapshot, pointer_rows, language=lang)
+        notice = membership.overlap_notice(card, snapshot, pointer_rows, ledger_rows, language=lang)
         out.append(rr.CardMeta(id=card.id, title=card.title or '', domain=card.domain or '',
                                kind=str(fm.get('kind') or ''), status=str(fm.get('status') or ''),
                                path=card.path, relations=relations, pillar=str(fm.get('pillar') or ''),

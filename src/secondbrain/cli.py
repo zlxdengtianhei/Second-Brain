@@ -178,6 +178,13 @@ def parser():
     regroup.add_argument('--prepare-only', action='store_true', help='Freeze the batch evidence packet; no model call')
     regroup.add_argument('--apply', action='store_true', help='Commit the regroup plan via placement.apply')
     regroup.add_argument('--no-review', action='store_true', help='Skip independent review when running with a model')
+    unmerge_p = sub.add_parser('unmerge', help='Reverse a recorded merge by merge_id; preview unless --apply')
+    unmerge_p.add_argument('merge_id', help='The merge_id recorded in _data/secondbrain/merge_ledger.jsonl')
+    unmerge_p.add_argument('--apply', action='store_true', help='Commit the unmerge atomically and check I1-I7')
+    unmerge_p.add_argument('--force-keep', action='store_true',
+                           help='Keep post-merge edits on conflicted lines instead of aborting (exit 3)')
+    unmerge_p.add_argument('--reason', default='', help='Reason recorded on the unmerged tombstone row')
+    unmerge_p.add_argument('--job', help='Optional explicit job id for the transaction')
     export = sub.add_parser('export', help="Write one map's cards up as an article (Markdown, optional HTML)")
     scope = export.add_mutually_exclusive_group()
     scope.add_argument('--domain', help='The map (MOC) of this domain')
@@ -644,6 +651,8 @@ def main(argv=None):
             result = _explain(args, root)
         elif cmd == 'regroup':
             result = _regroup(args, root)
+        elif cmd == 'unmerge':
+            result = _unmerge(args, root)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return 0
     except ExecutorFailure as exc:
@@ -652,9 +661,34 @@ def main(argv=None):
     except Conflict as exc:
         print(json.dumps({'error': str(exc), 'conflict': True}, ensure_ascii=False), file=sys.stderr)
         return 3
-    except (ValueError, OSError) as exc:
-        print(json.dumps({'error': str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 2
+    except Exception as exc:
+        from .merge import MergeError, UnmergeConflictError, UnmergeDependencyError
+        if isinstance(exc, MergeError):
+            payload = {'error': str(exc), 'code': exc.exit_code}
+            if isinstance(exc, UnmergeConflictError):
+                payload['conflicts'] = exc.conflicts
+            elif isinstance(exc, UnmergeDependencyError):
+                payload['dependencies'] = exc.dependencies
+            print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+            return exc.exit_code
+        if isinstance(exc, (ValueError, OSError)):
+            print(json.dumps({'error': str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 2
+        raise
+
+
+def _unmerge(args, root: Path) -> dict:
+    from dataclasses import asdict
+    from . import merge
+    res = merge.unmerge(
+        root,
+        args.merge_id,
+        apply=args.apply,
+        force_keep=args.force_keep,
+        reason=args.reason,
+        job_id=args.job,
+    )
+    return asdict(res)
 
 
 def _repillar(args, root: Path) -> dict:

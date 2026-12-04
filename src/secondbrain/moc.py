@@ -495,6 +495,8 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
         taxonomy, moc_title, issues)
     # the pointers of this map, by the pillar whose page carries them; a pointer at a pillar the taxonomy no
     # longer holds is listed so that it does not vanish
+    from . import merge as merge_store
+    ledger_rows = merge_store.active_merges(getattr(snapshot, 'root', None))
     pillars_here = {p[0] for p in pillars}
     here_pointers: dict = {}
     cross_pointer_ids_by_pillar: dict[str, set[str]] = {}
@@ -507,7 +509,7 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
                            "detail": "a pointer names a pillar the map's taxonomy does not hold"})
             continue
         target = snapshot.cards.get(row.get('into'))
-        notice = (membership.overlap_notice(target, snapshot, pointers, language=lang)
+        notice = (membership.overlap_notice(target, snapshot, pointers, ledger_rows, language=lang)
                   if target is not None else None)
         here_pointers.setdefault(row.get('pillar'), []).append({
             'into': row.get('into'),
@@ -521,7 +523,7 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
 
     card_notices = {
         c.id: n for c in cards
-        if (n := membership.overlap_notice(c, snapshot, pointers, language=lang))
+        if (n := membership.overlap_notice(c, snapshot, pointers, ledger_rows, language=lang))
     }
 
     buckets = {}

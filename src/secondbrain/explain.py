@@ -107,13 +107,15 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n - 1] + '…'
 
 
-def _card_content(card, snapshot=None, *, pointer_rows=None, via: str = 'home', language: str | None = None) -> dict:
-    from . import membership
+def _card_content(card, snapshot=None, *, pointer_rows=None, ledger_rows=None, via: str = 'home', language: str | None = None) -> dict:
+    from . import membership, merge
     found = crossref.bridged(snapshot, card) if snapshot is not None else []
     pointed = crossref.pointed(snapshot, card, pointer_rows=pointer_rows) if snapshot is not None else []
     cat_lang = (snapshot.catalog or {}).get('language') if snapshot is not None and isinstance(snapshot.catalog, dict) else None
     lang = language or (cat_lang if cat_lang in ('zh', 'en') else None) or config.current().card_language
-    notice = (membership.overlap_notice(card, snapshot, pointer_rows, language=lang)
+    if ledger_rows is None and snapshot is not None and getattr(snapshot, 'root', None) is not None:
+        ledger_rows = merge.active_merges(snapshot.root)
+    notice = (membership.overlap_notice(card, snapshot, pointer_rows, ledger_rows, language=lang)
               if snapshot is not None else None)
     props = list(propositions_of(card.body) or [])
     out = {'card_id': card.id, 'title': card.title, 'domain': card.domain, 'pillar': card.fm.get('pillar'),
@@ -419,7 +421,9 @@ def assemble(packet: dict, candidate: dict, unresolved: dict, snapshot) -> dict:
             card = snapshot.cards.get(n['card_id'])
             n['flashcards'] = list(flashcards_of(card.body) or []) if card else []
             if card and not n.get('overlap_notice'):
-                notice = membership.overlap_notice(card, snapshot, language=packet['language'])
+                from . import merge
+                lrows = merge.active_merges(getattr(snapshot, 'root', None))
+                notice = membership.overlap_notice(card, snapshot, ledger_rows=lrows, language=packet['language'])
                 if notice:
                     n['overlap_notice'] = notice
         n['unresolved'] = unresolved.get(nid)

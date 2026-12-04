@@ -84,7 +84,7 @@ def _allowed(root: Path, value: str) -> bool:
             or lay.is_projection_json(value)
             or value in {lay.registry, lay.manifest, lay.ingested, lay.catalog,
                          lay.inbox_registry, lay.conflicts, lay.pointers, lay.placement_log,
-                         lay.review_events, *lay.standalone_files})
+                         lay.merge_ledger, lay.review_events, *lay.standalone_files})
 
 
 def _root(root: Path) -> Path:
@@ -578,18 +578,57 @@ def _validate_moves(rows: list[dict], lay) -> None:
             raise ValueError('a move needs one new, unused path; it cannot only delete the old card')
         new = matches[0]
         old_domain, new_domain = lay.card_domain(old['path']), lay.card_domain(new['path'])
-        new_fm, new_body = parse_note(_unb64(new['after']))
+        old_raw, new_raw = _unb64(old['before']), _unb64(new['after'])
+        new_fm, new_body = parse_note(new_raw)
         preserved = {k: v for k, v in old_fm.items() if k not in {'domain', 'pillar', 'topic'}}
         if 'tags' in preserved:
             old_tag, new_tag = f'flashcards/{old_domain}', f'flashcards/{new_domain}'
             tags = preserved['tags']
             preserved['tags'] = [new_tag if t == old_tag else t for t in tags] if isinstance(tags, list) else new_tag if tags == old_tag else tags
-        if (old_body != new_body
-                or old_fm.get('domain') != old_domain
-                or new_fm.get('domain') != new_domain
-                or preserved != {k: v for k, v in new_fm.items() if k not in {'domain', 'pillar', 'topic'}}):
-            raise ValueError('a move must keep the id, body, review fields and other metadata')
+        same_content = (
+            old_body == new_body
+            and old_fm.get('domain') == old_domain
+            and new_fm.get('domain') == new_domain
+            and preserved == {k: v for k, v in new_fm.items() if k not in {'domain', 'pillar', 'topic'}}
+        )
+        if not same_content:
+            if not _is_atomic_merge_move(rows, lay, old_fm, new_fm, old_raw, new_raw, old_domain, new_domain):
+                raise ValueError('a move must keep the id, body, review fields and other metadata')
         consumed.add(new['path'])
+
+
+def _is_atomic_merge_move(rows: list[dict], lay, old_fm: dict, new_fm: dict,
+                          old_raw: bytes, new_raw: bytes, old_domain: str | None, new_domain: str | None) -> bool:
+    """Allow a cross-domain card move that also merges content in the same atomic transaction
+    when a matching active ``merge_ledger`` entry is appended in the same journal."""
+    cid = old_fm.get('id')
+    if not cid or new_fm.get('id') != cid:
+        return False
+    if old_fm.get('domain') != old_domain or new_fm.get('domain') != new_domain:
+        return False
+    ledger_row = next((r for r in rows if r['path'] == lay.merge_ledger and r['after'] is not None), None)
+    if ledger_row is None:
+        return False
+    from . import cards as cardfmt
+    before_dig = cardfmt.content_digest(old_raw)
+    after_dig = cardfmt.content_digest(new_raw)
+    raw_ledger = _unb64(ledger_row['after']) or b''
+    for line in raw_ledger.decode('utf-8', errors='replace').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get('status') != 'active':
+            continue
+        canon = entry.get('canonical')
+        if (isinstance(canon, dict) and canon.get('id') == cid
+                and canon.get('digest_before') == before_dig
+                and canon.get('digest_after') == after_dig):
+            return True
+    return False
 
 
 def _validate_checks(checks: dict, written: set[str]) -> None:

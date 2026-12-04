@@ -932,8 +932,22 @@ def _stage(
 
     # 6. Apply caller extra_changes (e.g., Wave 2 atomic merge + placement) before building post-snapshot
     extra_by_path = {c.relative_path: c for c in extra_changes}
+    change_index = {c.relative_path: i for i, c in enumerate(changes)}
     for c in extra_changes:
-        changes.append(c)
+        if c.relative_path in change_index:
+            idx = change_index[c.relative_path]
+            existing_c = changes[idx]
+            changes[idx] = Change(c.relative_path, existing_c.before_sha256, c.after)
+        else:
+            change_index[c.relative_path] = len(changes)
+            changes.append(c)
+        if c.relative_path == lay.registry and c.after is not None:
+            try:
+                parsed_reg = json.loads(c.after.decode('utf-8'))
+                if isinstance(parsed_reg, dict):
+                    registry_after_dict = parsed_reg
+            except ValueError:
+                pass
         if lay.is_card(c.relative_path) and c.after is not None:
             fm_x, body_x = parse_note(c.after)
             cid_x = fm_x.get('id')
@@ -945,6 +959,7 @@ def _stage(
                     fm=with_topic(fm_x, pillars_of(temp_snap, dom_x)),
                     body=body_x, sha256=digest(c.after),
                 )
+                affected_domains.add(dom_x)
 
     projected = replace(
         snap,
