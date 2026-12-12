@@ -411,6 +411,7 @@ def assemble(packet: dict, candidate: dict, unresolved: dict, snapshot) -> dict:
     words = labels.explain(packet['language'])
     texts = {r['id']: r for r in candidate['nodes']}
     nodes = {n['id']: dict(n) for n in packet['nodes']}
+    overlap = None  # built on the first card that needs it, once for the page
     for nid, n in nodes.items():
         t = texts.get(nid) or {}
         n['explain'], n['recap'] = t.get('explain', ''), t.get('recap', '')
@@ -421,9 +422,10 @@ def assemble(packet: dict, candidate: dict, unresolved: dict, snapshot) -> dict:
             card = snapshot.cards.get(n['card_id'])
             n['flashcards'] = list(flashcards_of(card.body) or []) if card else []
             if card and not n.get('overlap_notice'):
-                from . import merge
-                lrows = merge.active_merges(getattr(snapshot, 'root', None))
-                notice = membership.overlap_notice(card, snapshot, ledger_rows=lrows, language=packet['language'])
+                if overlap is None:
+                    from . import merge
+                    overlap = membership.overlap_index(snapshot, merge.active_merges(getattr(snapshot, 'root', None)))
+                notice = membership.overlap_notice(card, snapshot, language=packet['language'], index=overlap)
                 if notice:
                     n['overlap_notice'] = notice
         n['unresolved'] = unresolved.get(nid)

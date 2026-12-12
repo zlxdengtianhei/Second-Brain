@@ -462,3 +462,26 @@ def test_a_map_build_gathers_the_overlap_index_once(monkeypatch):
     assert noted == {"c1", "c2", "c3"}
     text = "".join(page_texts(proj).values())
     assert "same_concept_as" in text and "split_from" in text
+
+
+def test_review_card_metas_gather_the_overlap_index_once(monkeypatch):
+    """`sb status` and the review queue read every card's overlap notice: one index, not one per card (the
+    retest vault of 8,738 cards took minutes when each card rebuilt it)."""
+    from secondbrain import membership, reviews
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, 60)}
+    cards["c2"].fm["relations"] = [{"type": "same_concept_as", "target": "c1"}]
+    calls = []
+    real = membership.overlap_index
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(membership, "overlap_index", counted)
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    metas = reviews.card_metas(snap, pointer_rows=[], ledger_rows=[])
+    assert len(calls) == 1
+    noted = {m.id for m in metas if m.overlap_notice}
+    assert noted == {"c1", "c2"}

@@ -245,13 +245,14 @@ def build(snapshot, *, domain: str | None = None, moc: str | None = None, ids: l
 
     from .. import merge as merge_store
     ledger_rows = merge_store.active_merges(getattr(snapshot, 'root', None))
+    overlap = membership.overlap_index(snapshot, ledger_rows)  # once for all chosen cards
     cards = {
         c.id: _card_entry(
             c,
             via=member_by_card[c.id].via if c.id in member_by_card else 'home',
             home_domain=c.domain,
             language=language,
-            overlap_notice=membership.overlap_notice(c, snapshot, pointer_rows, ledger_rows, language=language),
+            overlap_notice=membership.overlap_notice(c, snapshot, pointer_rows, language=language, index=overlap),
         )
         for c in chosen
     }

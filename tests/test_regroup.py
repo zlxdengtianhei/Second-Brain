@@ -103,6 +103,7 @@ def small_lines(monkeypatch):
     monkeypatch.setattr(pagelines, 'UNGROUPED_ITEMS', 4)
     monkeypatch.setattr(pagelines, 'HEADINGS', 2)
     monkeypatch.setattr(pagelines, 'GROUP_ITEMS', 3)
+    monkeypatch.setattr(pagelines, 'GROUP_FILL', 1.0)
 
 
 def sorter(groups):
@@ -342,3 +343,21 @@ def test_i6_refuses_a_touched_page_only_sections_cannot_hold_unless_kept(tmp_pat
     assert placement.verify_invariants(snap, ptrs, touched_pillars=touched, kept_pillars=touched) == []
     monkeypatch.setattr(pagelines, 'HEADINGS', 3)  # 7 <= 3 x 3: past a line, but sections can still hold it
     assert placement.verify_invariants(snap, ptrs, touched_pillars=touched) == []
+
+
+def test_a_section_answer_s_copying_slips_are_settled_and_listed(tmp_path, monkeypatch):
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=5, ptr_cards=0)
+    pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    ids = [m['id'] for m in pkt['members']]
+    answer = {'decision': 'section', 'argument': '按检索方法分成两节，先学向量索引。', 'sections': [
+        {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3] + ['kc_made_up']},
+        {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[2:]}]}
+    out = regroup.validate(pkt, answer)
+    assert [s['card_ids'] for s in out['sections']] == [ids[:3], ids[3:]]
+    assert any('stay in the first' in f for f in out['program_fixes'])
+    assert any('kc_made_up' in f for f in out['program_fixes'])
+    # a split moves card files: the same slip is refused there
+    with pytest.raises(AnswerError, match='more than once'):
+        regroup.validate(pkt, {**split_plan(ids), 'pillars': [
+            {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
+            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[2:]}]})

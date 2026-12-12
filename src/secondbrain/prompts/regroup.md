@@ -12,7 +12,8 @@ essence, relations among them, the section each is in now (`section`, when it ha
 pillars (`domain.pillars`, with sizes and current `group`) and the current `groups`.
 
 Choose the cheapest decision that brings the page within its lines:
-1. `section` — group the page under headings, no new page and no card file changes.
+1. `section` — group the page under headings, no new page and no card file changes. Only when
+   `page.sections_can_fit` is true.
    - Pillar page: `sections: [{name, why, card_ids?, from_sections?}]`. Name the cards of each section with
      `card_ids` and/or take whole current sections with `from_sections` (their names). List sections in the order a
      learner should read them. Members you leave out stay under a "not in a section yet" heading at the end.

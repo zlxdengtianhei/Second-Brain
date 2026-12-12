@@ -32,11 +32,18 @@ GROUP_ITEMS = 40
 #: reported (``page_over_safety_line``), never cut silently, and the parts name no topic.
 SAFETY_ITEMS = 400
 
+#: Share of :data:`GROUP_ITEMS` a real grouping fills on average: groups follow the content, so they are not all
+#: full. Protects: a page is sent to be sectioned only when sections can really hold it. From the retest: a 594-card
+#: page asked of a model three times came back as 16-17 sections of 35-37 cards each, never within 15 x 40. Tuned by
+#: how often a `section` answer is refused for the headings line.
+GROUP_FILL = 0.8
+
 
 def grouped_capacity() -> int:
-    """How many items grouping alone can hold on one page: past this, sections cannot bring the page under the
-    lines, and a split (or a new domain) is the cheapest remedy left."""
-    return HEADINGS * GROUP_ITEMS
+    """How many items grouping alone can hold on one page (:data:`HEADINGS` x :data:`GROUP_ITEMS` x
+    :data:`GROUP_FILL`): past this, sections cannot bring the page under the lines, and a split (or a new domain) is
+    the cheapest remedy left."""
+    return int(HEADINGS * GROUP_ITEMS * GROUP_FILL)
 
 
 @dataclass(frozen=True)

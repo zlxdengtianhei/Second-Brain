@@ -69,6 +69,7 @@ def card_metas(snapshot, pointer_rows=None, ledger_rows=None) -> list:
     if ledger_rows is None and getattr(snapshot, 'root', None) is not None:
         ledger_rows = merge.active_merges(snapshot.root)
     lang = config.active().card_language
+    overlap = membership.overlap_index(snapshot, ledger_rows)  # once: per card it is quadratic in the vault
     out = []
     for card in snapshot.cards.values():
         fm = card.fm
@@ -76,7 +77,7 @@ def card_metas(snapshot, pointer_rows=None, ledger_rows=None) -> list:
                           if isinstance(r, dict) and isinstance(r.get('type'), str)
                           and isinstance(r.get('target'), str))
         doms = membership.domains_of(card.id, snapshot, pointer_rows)
-        notice = membership.overlap_notice(card, snapshot, pointer_rows, ledger_rows, language=lang)
+        notice = membership.overlap_notice(card, snapshot, pointer_rows, language=lang, index=overlap)
         out.append(rr.CardMeta(id=card.id, title=card.title or '', domain=card.domain or '',
                                kind=str(fm.get('kind') or ''), status=str(fm.get('status') or ''),
                                path=card.path, relations=relations, pillar=str(fm.get('pillar') or ''),

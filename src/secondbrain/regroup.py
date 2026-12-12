@@ -77,6 +77,7 @@ SCHEMA = {
         'decision': {'enum': list(DECISIONS)},
         'argument': {'type': 'string'},
         'revisit_when': {'type': 'string'},
+        'program_fixes': {'type': 'array', 'items': {'type': 'string'}},
         'sections': {'type': 'array', 'items': _TARGET},
         'groups': {
             'type': 'array',
@@ -330,6 +331,54 @@ def _members_of(packet: dict, entry: dict, problems: list, where: str) -> list:
     return out
 
 
+def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[list, list]:
+    """The member ids of each section of a ``section`` answer, with the program settling what is only copying:
+    a card named by ``card_ids`` leaves the whole section another entry takes with ``from_sections``; a card named
+    twice stays in the first section that names it; an id that is not a member of the page is dropped. A section
+    only changes how the page reads (no card file), so these are settled rather than refused, and listed
+    (``program_fixes``) for the review and the log. Returns ``([(name, ids)], fixes)``."""
+    members = packet.get('members') or []
+    member_set = {m['id'] for m in members}
+    known = {s['name'] for s in packet.get('sections') or ()}
+    explicit: dict[str, int] = {}
+    fixes, twice, unknown = [], [], []
+    for i, s in enumerate(sections):
+        ids = s.get('card_ids') or []
+        if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+            problems.append(f'sections[{i}]: card_ids must be a list of member ids')
+            continue
+        for cid in ids:
+            if cid not in member_set:
+                unknown.append(cid)
+            elif cid in explicit:
+                if explicit[cid] != i:
+                    twice.append(cid)
+            else:
+                explicit[cid] = i
+    taken_sections: dict[str, int] = {}
+    out = []
+    for i, s in enumerate(sections):
+        ids = [cid for cid in dict.fromkeys(s.get('card_ids') or []) if explicit.get(cid) == i]
+        for name in s.get('from_sections') or []:
+            if name not in known:
+                problems.append(f'sections[{i}]: from_sections names {name!r}, which is not a section of this page')
+                continue
+            if name in taken_sections:
+                problems.append(f'sections[{i}]: section {name!r} is already taken whole by sections[{taken_sections[name]}]')
+                continue
+            taken_sections[name] = i
+            ids += [m['id'] for m in members if m.get('section') == name and m['id'] not in explicit]
+        if not ids:
+            problems.append(f'sections[{i}] ({(s.get("name") or "").strip()}): name its cards with card_ids '
+                            'and/or from_sections')
+        out.append(((s.get('name') or '').strip(), ids))
+    if twice:
+        fixes.append(f'{len(twice)} card(s) named in two sections stay in the first: {sorted(set(twice))[:8]}')
+    if unknown:
+        fixes.append(f'{len(unknown)} id(s) not on this page dropped: {sorted(set(unknown))[:8]}')
+    return out, fixes
+
+
 def _check_name(name: str, where: str, problems: list, seen: set, taken=frozenset()) -> None:
     if not 2 <= len(name) <= NAME_MAX or '\n' in name:
         problems.append(f'{where}: name must be 2-{NAME_MAX} chars on one line')
@@ -436,17 +485,18 @@ def validate(packet: dict, candidate: dict) -> dict:
             problems.append('section needs a non-empty list of sections')
             sections = []
         seen: set = set()
-        resolved, assigned = [], []
         for i, s in enumerate(sections):
             if not isinstance(s, dict):
                 problems.append(f'sections[{i}] must be an object')
                 continue
-            name = (s.get('name') or '').strip()
-            _check_name(name, f'sections[{i}]', problems, seen)
-            ids = _members_of(packet, s, problems, f'sections[{i}] ({name})')
-            resolved.append((name, ids))
-            assigned.extend(ids)
-        exactly_once(assigned, 'members', need_all=False)
+            _check_name((s.get('name') or '').strip(), f'sections[{i}]', problems, seen)
+        resolved, fixes = _resolve_sections(packet, [s for s in sections if isinstance(s, dict)], problems)
+        if not problems:  # the answer as it will run: every section by its card ids
+            for s, (_name, ids) in zip([s for s in sections if isinstance(s, dict)], resolved):
+                s['card_ids'] = ids
+                s.pop('from_sections', None)
+            if fixes:
+                candidate['program_fixes'] = fixes
         if resolved and not problems:
             msg = _lines_problem(_page_after('pillar', resolved, all_ids, pointer_ids), 'the sectioned page')
             if msg:
