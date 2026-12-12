@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 from secondbrain.vault import Card, Snapshot
-from secondbrain import labels, moc
+from secondbrain import labels, moc, pagelines
 
 
 # --------------------------------------------------------------------------
@@ -303,13 +303,11 @@ def test_1781_card_pileup_no_card_lost_and_pagination():
         cid = "c%d" % (classified + 1 + i)
         assert ("10_Knowledge/big/" + cid + ".md") not in root, "root must not list unclassified cards"
 
-    # Page budgets on every page.
-    for path, pg in zip(
-            [p["path"] for p in big["pages"]],
-            big["pages"]):
-        assert pg["cards"] <= 120, path
-        assert pg["max_topic_len"] <= 25, path
-        assert pg["visual_lines"] <= 300, path
+    # A pillar page is one page, however long, up to the safety line: its topics are its headings.
+    pillar_pages = [pg for pg in big["pages"] if pg["kind"] == "pillar"]
+    assert [(pg["items"], pg["headings"], pg["parts"]) for pg in pillar_pages] == [(281, 2, 1)]
+    for pg in big["pages"]:
+        assert pg["items"] <= pagelines.SAFETY_ITEMS, pg["path"]
 
     # Every generated page is reachable from its own root's 分页索引.
     for mname, mm in proj.metrics["mocs"].items():
@@ -317,9 +315,58 @@ def test_1781_card_pileup_no_card_lost_and_pagination():
         for pg in mm["pages"]:
             assert pg["path"] in root_text, "page %s missing from %s root index" % (pg["path"], mname)
 
-    # Unclassified cards spread over several residual pages (page cap honoured).
-    residual_pages = [pg for pg in big["pages"] if pg["label"].startswith(labels.moc()["residual"])]
-    assert len(residual_pages) >= (N - classified + 119) // 120
+    # Unclassified cards past the safety line are cut into parts, each part linked from the root's residual line.
+    residual_pages = [pg for pg in big["pages"] if pg["kind"] == "residual"]
+    assert len(residual_pages) == -(-(N - classified) // pagelines.SAFETY_ITEMS)
+    residual_line = next(line for line in root.splitlines() if line.startswith("- [[") and residual_pages[0]["path"] in line)
+    assert all(pg["path"] in residual_line for pg in residual_pages)
+
+
+def test_no_page_is_cut_by_position_below_the_safety_line_and_past_it_the_cut_is_reported():
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    n = pagelines.SAFETY_ITEMS + 1
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, n + 1)}
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == pillar]
+    assert [(pg.items, pg.part, pg.parts) for pg in pages] == [(pagelines.SAFETY_ITEMS, 1, 2), (1, 2, 2)]
+    assert all(pg.path in proj.files for pg in pages)
+    [issue] = [i for i in proj.issues if i["code"] == "page_over_safety_line"]
+    assert (issue["pillar"], issue["items"], issue["parts"]) == (pillar, n, 2)
+    smaller = {cid: c for cid, c in cards.items() if cid != "c%d" % n}
+    proj = moc.build_mocs(snapshot(smaller, {REAL_FRAG["title"]: REAL_FRAG}, cat), pointers=[])
+    assert not [i for i in proj.issues if i["code"] == "page_over_safety_line"]
+    assert [pg.parts for pg in moc.page_plan(snapshot(smaller, {REAL_FRAG["title"]: REAL_FRAG}, cat), pointers=[])
+            if pg.pillar == pillar] == [1]
+
+
+def test_sections_head_a_pillar_page_in_learning_order_and_stale_ids_are_reported():
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n", "groups": [{"name": "核心组", "why": "先学", "order": 1}],
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"], "group": "核心组",
+                                  "sections": [{"name": "分节一", "cards": ["c3", "c1", "c9"]},
+                                               {"name": "分节二", "cards": ["c2", "c1"]}]},
+                                 {"name": "支柱Q", "order": 2, "why": "w", "topics": ["支柱Q"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 5)}
+    cards["c3"].fm["relations"] = [{"type": "depends_on", "target": "c1"}]  # c1 is learned before c3
+    cards["c5"] = make_card(5, "flat", "支柱Q", "支柱Q")
+    proj = moc.build_mocs(snapshot(cards, tax, cat), pointers=[])
+    text = page_texts(proj)
+    page = text["20_MOCs/平铺图/01支柱P--01.md"]
+    heads = [line for line in page.splitlines() if line.startswith("## ") and line != labels.moc()["navigation"]]
+    assert heads == ["## 分节一", "## 分节二", "## " + labels.moc()["unsectioned"]]
+    one = page.split("## 分节一", 1)[1].split("## 分节二", 1)[0]
+    assert one.index("c1.md") < one.index("c3.md")  # learning order inside a section, not list order
+    assert "c1.md" not in page.split("## 分节二", 1)[1].split("## " + labels.moc()["unsectioned"], 1)[0]
+    codes = {(i["code"], i.get("card")) for i in proj.issues}
+    assert ("section_stale_id", "c9") in codes and ("section_duplicate_id", "c1") in codes
+    root = text["20_MOCs/平铺图.md"]
+    assert "### 核心组" in root and "### " + labels.moc()["ungrouped"] in root
+    assert root.index("01·支柱P") < root.index("### " + labels.moc()["ungrouped"]) < root.index("02·支柱Q")
+    [p_page] = [p for p in moc.page_plan(snapshot(cards, tax, cat), pointers=[]) if p.pillar == "支柱P"]
+    assert (p_page.items, p_page.headings, p_page.largest_group) == (4, 3, 2)
 
 
 def test_stable_output_across_runs():

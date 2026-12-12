@@ -15,6 +15,8 @@ ZH = {
                 ("示例支柱：用法", 2, "再看怎样组合。", ["示例主题：组合", "示例主题：拆分", "示例主题：组合"])],
     "bridge_why": "两张图共享部件。",
     "card": "示例卡%d", "pipe_card": "甲|乙 对照",
+    "flat": [("示例支柱：分节", 3, "按分节列卡。"), ("示例支柱：平铺", 4, "直接列卡。")],
+    "section": ("示例分节：入门", "先看这几张。"), "group": ("示例组：核心", "最先学的支柱。"),
 }
 EN = {
     "map_a": "Example Map A", "map_b": "Example Map B", "track": "Example track",
@@ -23,6 +25,8 @@ EN = {
                 ("Use", 2, "Then see how they combine.", ["Combining", "Splitting", "Combining"])],
     "bridge_why": "Both maps share the parts.",
     "card": "Example card %d", "pipe_card": "A|B compared",
+    "flat": [("Sectioned", 3, "Cards by section."), ("Flat", 4, "Cards listed directly.")],
+    "section": ("First steps", "Read these first."), "group": ("Core", "The pillars learned first."),
 }
 
 
@@ -42,11 +46,13 @@ def _card(n, domain, title, pillar=None, topic=None, rels=None):
 def snapshot(words=ZH):
     """Two maps: A (domains ``da`` and ``db``, with a taxonomy) and B (``dc``, without one).
 
-    Map A has a pillar whose first topic needs two pages (30 cards > 25 per
-    topic), a pillar that lists a topic twice with another between (the second
-    heading is marked as continued), cards with missing and invalid classification, a title with
-    ``|``, relations inside A and across to B, and bridges with and without a
-    map name.
+    Map A has a pillar whose first topic is cut into two parts when the safety line
+    is lowered to 25 (30 cards; the tests that record pages lower it), a pillar that
+    lists a topic twice (one heading), a pillar group holding the first pillar (the
+    others stand under the ungrouped heading), a three-level pillar with one section
+    and a card in no section, a three-level pillar without sections, cards with missing
+    and invalid classification, a title with ``|``, relations inside A and across to B,
+    and bridges with and without a map name.
     """
     (p1, _, _, (t1, t2)), (p2, _, _, (t3, t4, _)) = words["pillars"]
     cards = []
@@ -73,14 +79,25 @@ def snapshot(words=ZH):
     add("dc", rels=[{"type": "part_of", "target": "c031"}])
     add("dc")
     add("dc", title=words["pipe_card"] + " 2")
+    (p3, _, _), (p4, _, _) = words["flat"]
+    first = n + 1
+    for _ in range(3):                          # a pillar with one section and a card in none
+        add("da", p3, p3)
+    for _ in range(2):                          # a pillar with no sections (pointers land here too)
+        add("da", p4, p4)
     taxonomy = {
         "title": words["map_a"], "narrative": words["narrative"],
+        "groups": [{"name": words["group"][0], "why": words["group"][1], "order": 1}],
         "pillars": [{"name": name, "order": order, "why": why, "topics": topics}
-                    for name, order, why, topics in words["pillars"]],
+                    for name, order, why, topics in words["pillars"]]
+                   + [{"name": name, "order": order, "why": why, "topics": [name]} for name, order, why in words["flat"]],
         "bridges": [{"moc": words["map_b"], "why": words["bridge_why"],
                      "links": ["[[%s/%s]]" % ("20_MOCs", words["map_b"])]},
                     {"why": words["bridge_why"]}],
     }
+    taxonomy["pillars"][0]["group"] = words["group"][0]
+    taxonomy["pillars"][2]["sections"] = [{"name": words["section"][0], "why": words["section"][1],
+                                           "cards": ["c%03d" % first, "c%03d" % (first + 1)]}]
     domains = {"da": {"moc": words["map_a"], "question": "?"},
                "db": {"moc": words["map_a"], "question": "?"},
                "dc": {"moc": words["map_b"], "question": "?"}}

@@ -124,7 +124,10 @@ def _ordered(taxonomy: dict, targets: list[dict], anchor: str, emptied: set) -> 
     emptied ones gone; numbers kept where they can be, else the next free one. Returns ``(pillars, renumbered)``."""
     old = sorted((p for p in taxonomy['pillars'] if isinstance(p, dict)), key=lambda p: p.get('order', 0))
     existing = {p['name'] for p in old}
-    new = [{'name': t['name'], 'order': 0, 'why': t['why']} for t in targets if t['name'] not in existing]
+    # a new pillar stands in the pillar group of the pillar it comes from
+    group = next((p.get('group') for p in old if p['name'] == anchor and p.get('group')), None)
+    new = [{'name': t['name'], 'order': 0, 'why': t['why'], **({'group': group} if group else {})}
+           for t in targets if t['name'] not in existing]
     out = []
     for p in old:
         if p['name'] == anchor:

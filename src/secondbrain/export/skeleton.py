@@ -166,7 +166,9 @@ def build(snapshot, *, domain: str | None = None, moc: str | None = None, ids: l
     title, domains, chosen = resolve_scope(snapshot, domain=domain, moc=moc, ids=ids, pointer_rows=pointer_rows)
     taxonomy = snapshot.taxonomies.get(title)
     issues: list = []
-    pillars, pillar_topics, narrative, _ = moc_module._taxonomy_structure(taxonomy, title, issues)
+    tax = moc_module._taxonomy_structure(taxonomy, title, issues)
+    pillars = [(p.name, p.order, p.why, list(p.topics)) for p in tax.pillars]
+    pillar_topics, narrative = tax.pillar_topics, tax.narrative
     by_id = {c.id: c for c in chosen}
     # Membership bindings for this map's domains so pointer cards file under their mounted pillar/topic.
     member_by_card: dict[str, membership.Member] = {}

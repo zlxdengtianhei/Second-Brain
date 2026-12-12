@@ -26,6 +26,8 @@ Only Python standard library + PyYAML.  All vault writes go through store.
 """
 from __future__ import annotations
 
+import copy
+
 import yaml
 from dataclasses import replace
 from pathlib import Path
@@ -196,6 +198,23 @@ def _normalise_taxonomy(tx, domain, moc_title):
             raise CurationAnswerError(f"{domain}: pillar {name!r} repeats a topic name")
 
 
+#: Pillar keys `sb regroup` owns (the pillar's group on the map page, its sections on its own page): curation
+#: neither designs nor copies them; the program carries them over by pillar name.
+CARRIED_PILLAR_KEYS = ("group", "sections")
+
+
+def _carry_pillar_keys(current, proposed):
+    """Copy :data:`CARRIED_PILLAR_KEYS` of each current pillar onto the proposed pillar of the same name, when the
+    proposal leaves them out (a model is not asked to copy back thousands of card ids)."""
+    old = {p.get("name"): p for p in current.get("pillars") or [] if isinstance(p, dict)}
+    for p in proposed.get("pillars") or []:
+        if not isinstance(p, dict) or p.get("name") not in old:
+            continue
+        for key in CARRIED_PILLAR_KEYS:
+            if key in old[p["name"]] and key not in p:
+                p[key] = copy.deepcopy(old[p["name"]][key])
+
+
 def _deep_keys_equal_preserved(current, proposed, domain):
     """Unknown (non-owned) top-level keys must survive and be value-identical."""
     owned = set(OWNED_KEYS)
@@ -286,6 +305,7 @@ def validate(packet: dict, proposal: dict) -> list[dict]:
         for k in current_tax:
             if k not in OWNED_KEYS and k not in tx:
                 tx[k] = current_tax[k]
+        _carry_pillar_keys(current_tax, tx)
         _deep_keys_equal_preserved(current_tax, tx, domain)
         by_moc.setdefault(moc, []).append(row["taxonomy"])
     # Shared MOC: every domain in the same MOC must carry the identical taxonomy.

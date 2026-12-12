@@ -29,7 +29,6 @@ from . import layout as layouts
 from . import levels
 from . import membership
 from . import pointers as pointer_store
-from . import topics
 from .classification import projection_changes, snapshot_checks, writable_snapshot
 from .curation import _serialise_taxonomy
 from .flatten import referrers, stale_pages
@@ -118,6 +117,9 @@ class PlacementPlan:
     touched_pillars: tuple[tuple[str, str], ...] = ()
     strict_invariants: bool = False
     only_placement_lines: bool = False
+    #: what a change of the page structure did (sections, pillar groups, retired entries) and why; a plan that only
+    #: edits the taxonomy is logged when it carries these, so "why did this page change" has an answer
+    structure: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -569,17 +571,25 @@ def verify_invariants(
             shown = '; '.join(f'{page} <- {", ".join(files)}' for page, files in linked.items())
             violations.append(InvariantViolation('I5_removed_page_referrer', f'removed pages still referenced: {shown}'))
 
-    # -- I6: Touched pillars not oversize unless explicitly recorded as keep --
+    # -- I6: a page the plan touched is within its lines (secondbrain.pagelines) unless a keep record names it --
     touched_set = set(touched_pillars)
     if touched_set:
-        oversize = topics.hints(snapshot, pointer_rows=rows)['oversize']
-        for item in oversize:
-            if item.get('level') == 'pillar':
-                key = (item['domain'], item['pillar'])
-                if key in touched_set and key not in kept_set:
+        from .moc import page_plan
+        from .pagelines import over_line, whole
+        doms = sorted({d for d, _ in touched_set})
+        for page in whole(page_plan(snapshot, pointers=rows, domains=doms)):
+            if page.kind not in ('pillar', 'map'):
+                continue
+            for dom in page.domains:
+                key = (dom, page.pillar)  # a map's root page is (domain, None)
+                if key not in touched_set or key in kept_set:
+                    continue
+                lines = over_line(page)
+                if lines:
+                    shown = ', '.join(f"{x['line']} {x['value']} > {x['limit']}" for x in lines[:3])
                     violations.append(InvariantViolation(
-                        'I6_touched_pillar_oversize',
-                        f'touched pillar {key!r} still has {item["cards"]} >= {item["limit"]} members without keep record',
+                        'I6_touched_page_over_line',
+                        f'touched page {page.path!r} ({key!r}) is past its lines without a keep record: {shown}',
                     ))
 
     # -- I7: Entry reachable card set == membership.members for every built MOC --
@@ -637,6 +647,7 @@ def plan(
     touched_pillars: Sequence[tuple[str, str]] = (),
     strict_invariants: bool = False,
     only_placement_lines: bool = False,
+    structure: Sequence[dict] = (),
 ) -> PlacementPlan:
     """Validate basic plan shapes against ``snapshot`` and return a :class:`PlacementPlan`."""
     catalog = catalog_override if catalog_override is not None else (snapshot.catalog or {})
@@ -670,6 +681,7 @@ def plan(
         touched_pillars=tuple(touched_pillars),
         strict_invariants=strict_invariants,
         only_placement_lines=only_placement_lines,
+        structure=tuple(dict(x) for x in structure),
     )
 
 
@@ -715,7 +727,8 @@ def _apply_taxonomy_edits(snapshot: Snapshot, p: PlacementPlan, catalog: dict) -
         max_order = max((int(x.get('order') or 0) for x in tax['pillars'] if isinstance(x, dict)), default=0)
         order = spec.get('order') if isinstance(spec.get('order'), int) else max_order + 1
         entry = {'name': name, 'order': order, 'why': why or name,
-                 'topics': list(spec.get('topics') or [name])}
+                 'topics': list(spec.get('topics') or [name]),
+                 **({'group': spec['group']} if spec.get('group') else {})}
         tax['pillars'].append(entry)
 
     for dom, name in p.remove_pillars:
@@ -1064,7 +1077,8 @@ def _stage(
 
     # 9. Append placement_log.jsonl entry when structural placement changes occurred
     log_entry: dict | None = None
-    if record_log and (moved_records or pointer_move_records or removed_self_pointers or pillar_map or p.keep_records):
+    if record_log and (moved_records or pointer_move_records or removed_self_pointers or pillar_map or p.keep_records
+                       or p.structure):
         log_entry = {
             'schema': SCHEMA,
             'at': now_iso,
@@ -1076,6 +1090,7 @@ def _stage(
             'evidence': list(p.evidence),
             **({'removed_self_pointers': removed_self_pointers} if removed_self_pointers else {}),
             **({'keep_records': list(p.keep_records)} if p.keep_records else {}),
+            **({'structure': list(p.structure)} if p.structure else {}),
         }
         changes.append(_append_log_change(root, log_entry))
 

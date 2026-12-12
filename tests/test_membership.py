@@ -323,17 +323,22 @@ def test_export_skeleton_includes_pointer_with_canonical_note():
     assert '正本在 databases 领域' in skel['cards']['kc_db']['canonical_note']
 
 
-def test_topics_sizes_and_hints_count_pointer_members():
-    # 49 home cards + 1 cross-domain pointer reaches PILLAR_REVIEW_AT=50
-    home_cards = [_card(f'kc_r{i:02d}', 'rag', f'卡{i}', '索引') for i in range(49)]
+def test_a_pointer_member_is_an_item_of_the_pillar_page_under_its_own_heading():
+    from secondbrain import moc, pagelines
+    home_cards = [_card(f'kc_r{i:02d}', 'rag', f'卡{i}', '索引') for i in range(30)]
     ext = _card('kc_ext', 'databases', '外部向量卡', '向量索引')
     snap = _two_domain_snapshot([*home_cards, ext])
     ptrs = [pointers.make_row('rag', '索引', 'kc_ext', at='2026-12-04T12:00:00Z', job_id='j1')]
 
-    assert topics.sizes(snap, pointer_rows=())['rag', '索引', '索引'] == 49
-    assert topics.sizes(snap, pointer_rows=ptrs)['rag', '索引', '索引'] == 50
-    h = topics.hints(snap, pointer_rows=ptrs)
-    assert any(o['domain'] == 'rag' and o['pillar'] == '索引' and o['cards'] == 50 for o in h['oversize'])
+    def page(rows):
+        return next(p for p in moc.page_plan(snap, pointers=rows) if p.kind == 'pillar' and p.pillar == '索引')
+    alone = page(())
+    assert (alone.items, alone.headings) == (30, 0)
+    assert pagelines.over_line(alone) == [{'line': 'ungrouped_items', 'value': 30, 'limit': pagelines.UNGROUPED_ITEMS}]
+    shared = page(ptrs)
+    assert (shared.items, shared.headings) == (31, 2)  # the pointers' heading, and one for the pillar's own cards
+    assert pagelines.over_line(shared) == []
+    assert 'kc_ext' in topics.page_members(snap, 'rag', '索引', pointer_rows=ptrs)
 
 
 def test_review_registry_due_domain_filter_and_multi_domain_membership():

@@ -110,7 +110,8 @@ def test_the_root_page_shows_how_pillars_connect_across_maps(vault, capsys):
     assert 'Connected pillars: ' in page
 
 
-def test_a_flat_pillar_is_looked_at_again_from_50_cards_not_at_40(vault):
+def test_a_flat_pillar_page_without_sections_is_looked_at_again_past_25_items(vault):
+    from secondbrain import pagelines
     snapshot = read_snapshot(vault)
     pillar = next(iter(snapshot.taxonomies['How We Learn']['pillars']))['name']
     cards = [c for c in snapshot.cards.values() if c.domain == 'learning']
@@ -125,10 +126,12 @@ def test_a_flat_pillar_is_looked_at_again_from_50_cards_not_at_40(vault):
             fm = {**base.fm, 'id': f'kc_x{i}', 'pillar': pillar, 'topic': pillar, 'relations': []}
             many[f'kc_x{i}'] = replace(base, id=f'kc_x{i}', fm=fm)
         return replace(snapshot, cards=many, taxonomies={**snapshot.taxonomies, 'How We Learn': flat_tax})
-    assert topics.hints(with_cards(49))['oversize'] == []
-    big = topics.hints(with_cards(50))['oversize']
-    assert [(h['pillar'], h['level'], h['cards'], h['limit']) for h in big] == [(pillar, 'pillar', 50, 50)]
-    assert 'groups' in big[0]['proposal'] or 'unavailable' in big[0]['proposal']
+    assert pagelines.hints(with_cards(pagelines.UNGROUPED_ITEMS))['over_line'] == []
+    big = pagelines.hints(with_cards(pagelines.UNGROUPED_ITEMS + 1))['over_line']
+    assert [(h['pillar'], h['kind'], h['items'], [x['line'] for x in h['lines']]) for h in big] == [
+        (pillar, 'pillar', pagelines.UNGROUPED_ITEMS + 1, ['ungrouped_items'])]
+    proposal = topics.split_proposal(with_cards(30), 'learning', pillar)
+    assert 'groups' in proposal or 'unavailable' in proposal
 
 
 def test_ingest_refuses_a_new_topic_under_a_pillar_without_topics(tmp_path):
