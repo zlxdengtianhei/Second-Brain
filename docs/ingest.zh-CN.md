@@ -29,6 +29,8 @@ sb ingest <file> --domain <slug> --pillar "<pillar>"   # 把卡片放到这里�
 
 要指定一份来源的卡片放在哪里，加 `--domain <slug>`，还可以再加 `--pillar "<pillar>"`，然后加 `--topic "<topic>"`（MCP 工具 `ingest_prepare` 接受同样三个参数）。放置位置随任务冻结，重试也沿用；`--retry` 同时带放置参数会报错。如果这份来源之前已用别的放置位置冻结，任务沿用原来的位置，`sb ingest`（或 `ingest_prepare`）会返回一条 `placement_note` 说明这一点。放置的领域排在每个块候选领域的第一位。生产者把卡片放到这里，除非卡片的主题在分类体系里已经有自己的主题（例如某个算法、某种数据结构、另一门语言）；没有这个理由却放到别处的卡片，复核者会退回。不存在的领域、支柱或主题会被拒绝，错误信息列出现有的；`--topic` 必须已经在这个支柱的 `topics` 里。没有创建主题的命令：在 `20_MOCs/_pillars/<MOC>.yaml` 里这个支柱的 `topics:` 下加上名字，或让 `sb curate` 提议。
 
+在已经 `sb flatten` 过的地图上（支柱没有自己的主题），新卡的文件只记领域和支柱，不写 `topic:`；支柱页把它列在“未分节”一段，页过线时由 `sb regroup` 分节。这样的地图上不收新主题。还没 flatten 的地图保留主题和卡所属的主题，直到 `sb flatten`。
+
 ## 选哪种模型配置
 
 宿主模式（`--executor host`，插件的默认）由编程代理自己的模型在子代理里做每一步：在 Claude Code 里，就是 Opus 写卡，另一个 Opus 运行复核。API 模式在 `[executor.producer]` 和 `[executor.reviewer]` 里设两个模型（[配置](configuration.zh-CN.md#executorexecutorproducerexecutorreviewer)）。下面是四种配置的实测读数：

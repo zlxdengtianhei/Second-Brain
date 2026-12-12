@@ -17,6 +17,7 @@ from secondbrain import (
     regroup,
     service,
 )
+from secondbrain import gates
 from secondbrain.executors.fake import FakeExecutor
 from secondbrain.schemas import AnswerError
 from secondbrain.vault import read_snapshot
@@ -432,3 +433,139 @@ def test_a_section_with_no_cards_is_dropped(tmp_path, monkeypatch):
     out = regroup.validate(pkt, answer)
     assert [(s['name'], s['card_ids']) for s in out['sections']] == [('向量索引', ids[:3]), ('稀疏检索', ids[3:])]
     assert any('空节' in f and 'dropped' in f for f in out['program_fixes'])
+
+
+def _split_loop(tmp_path, monkeypatch, producer_model, smell_executor):
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=5, ptr_cards=2)
+    ids = [m['id'] for m in regroup.packet_of(read_snapshot(root), 'rag', '大支柱')['members']]
+    plan = {**split_plan(ids), 'pillars': [
+        {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:3]},
+        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]}
+    def accept(task):
+        return {'items': [{'id': 'regroup', 'decision': 'accept', 'reason': '分组语义清晰，覆盖全部成员。'}]}
+    run = lambda: regroup.run(root, domain='rag', pillar='大支柱',  # noqa: E731
+                              producer=FakeExecutor(producer_model, responder=lambda t: plan),
+                              reviewer=FakeExecutor('glm-4', responder=accept), smell=smell_executor,
+                              apply_changes=True)
+    return root, run, plan
+
+
+def test_a_smell_check_by_the_plan_writer_s_family_is_refused_before_it_runs(tmp_path, monkeypatch):
+    """Judge, item 5 (probe P1b): the plan by deepseek-chat, the smell check by deepseek-reasoner ran and split."""
+    asked = []
+    smell = FakeExecutor('deepseek-reasoner', responder=lambda t: asked.append(t) or {'items': []})
+    root, run, _plan = _split_loop(tmp_path, monkeypatch, 'deepseek-chat', smell)
+    with pytest.raises(gates.IndependenceError, match='another model family than the plan writer'):
+        run()
+    assert asked == []  # refused before the call
+    assert {p['name'] for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']} == {'大支柱', '评估'}
+
+
+def test_a_smell_check_answered_by_the_plan_writer_s_family_is_refused_after_it_runs(tmp_path, monkeypatch):
+    """Judge, item 5 (probe P1c): the smell model was configured as glm-4 but the gateway reported deepseek-chat,
+    the plan writer's family; the split must not run."""
+    def respond(task):
+        return {'items': [{'id': c['id'], 'name': task.packet['names'][0]['name']} for c in task.packet['cards']]}
+    smell = FakeExecutor('glm-4', responder=respond, model_reported='deepseek-chat')
+    root, run, _plan = _split_loop(tmp_path, monkeypatch, 'deepseek-chat', smell)
+    with pytest.raises(gates.IndependenceError, match='another model family than the plan writer'):
+        run()
+    assert {p['name'] for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']} == {'大支柱', '评估'}
+
+
+def test_sections_never_hold_more_than_the_safety_line():
+    """D-10: a 404-card page sectioned within every line was still cut by position at 400; sections can hold a page
+    only up to the safety line, so such a page goes to a split."""
+    assert pagelines.grouped_capacity() == min(int(pagelines.HEADINGS * pagelines.GROUP_ITEMS * pagelines.GROUP_FILL),
+                                               pagelines.SAFETY_ITEMS)
+
+
+def test_a_page_past_the_safety_line_cannot_be_sectioned(monkeypatch):
+    for name, value in (('HEADINGS', 15), ('GROUP_ITEMS', 40), ('GROUP_FILL', 0.8), ('SAFETY_ITEMS', 400)):
+        monkeypatch.setattr(pagelines, name, value)
+    assert pagelines.grouped_capacity() == 400
+    page = pagelines.PageSpec('pillar', 'm', 'p', (), None, (pagelines.Group(None, tuple(f'c{i}' for i in range(404)),
+                                                                              'tail'),))
+    assert pagelines.beyond_sections(page)
+
+
+def test_a_split_by_whole_sections_carries_each_section_into_its_new_pillar(tmp_path, monkeypatch):
+    """Judge, item 7: no test covered `from_sections` in a split or the sections following their cards (`_carried`).
+    A split named by whole sections moves those cards, and each section goes with them; a card named by id takes
+    only itself, leaving its section's other cards where the section went."""
+    import yaml
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
+    path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
+    big = next(p for p in tax['pillars'] if p['name'] == '大支柱')
+    big['sections'] = [{'name': '向量节', 'cards': ids[:3]}, {'name': '稀疏节', 'cards': ids[3:]}]
+    path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个可分开学的问题。',
+            'pillars': [{'name': '向量近似索引', 'why': '如何构建向量近似索引。', 'from_sections': ['向量节']},
+                        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'from_sections': ['稀疏节']}]}
+    truth = {cid: ('向量近似索引' if cid in ids[:3] else '稀疏与混合检索') for cid in ids}
+    res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(truth), apply_changes=True)
+    assert res['decision'] == 'split_pillars'
+    after = {p['name']: p for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']}
+    assert after['向量近似索引']['sections'] == [{'name': '向量节', 'cards': ids[:3]}]
+    assert after['稀疏与混合检索']['sections'] == [{'name': '稀疏节', 'cards': ids[3:]}]
+    assert sorted(c.id for c in read_snapshot(root).cards.values() if c.fm.get('pillar') == '向量近似索引') == ids[:3]
+
+
+def test_retire_with_only_a_map_s_last_pillar_empty_writes_nothing(tmp_path, monkeypatch):
+    """Judge, not blocking (probe P5): when every retirable row is one a map must keep, retire planned an empty
+    transaction (`planned`, nothing retired, 2 files)."""
+    import yaml
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=3, ptr_cards=0)
+    path = root / '20_MOCs/_pillars/数据库图谱.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    assert len(tax['pillars']) == 1  # the databases map has one pillar and, with no cards, it is empty
+    for c in list((root / '10_Knowledge/databases').glob('*.md')):
+        c.unlink()
+    res = regroup.retire(root, domain='databases', apply_changes=False)
+    assert res == {'status': 'unchanged', 'retired': []}
+
+
+def test_a_host_executor_is_told_before_any_plan_when_the_page_may_need_a_split(tmp_path, monkeypatch):
+    """Judge, not blocking: under `--executor host` the smell check raised `awaiting_submission` half way; now the
+    run says before the plan is written that a split needs an API smell model."""
+    from secondbrain.executors.host import HostExecutor
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=8, ptr_cards=2)
+    host = HostExecutor(command='sb')
+    with pytest.raises(ValueError, match='needs the name smell check'):
+        regroup.run(root, domain='rag', pillar='大支柱', producer=host, reviewer=host, apply_changes=True)
+    state = jobs.load(root, regroup.job_id_of(regroup.packet_of(read_snapshot(root), 'rag', '大支柱')))
+    assert not state.get('runs')  # no plan was asked for
+
+
+def test_a_sectioned_page_past_the_safety_line_is_past_a_line_and_beyond_sections(monkeypatch):
+    """D-10: the 404-card page of the retest had 15 sections of at most 40 and was past no line, so no regroup
+    looked at it, yet it was cut by position. Past the safety line is a line of its own."""
+    for name, value in (('HEADINGS', 15), ('GROUP_ITEMS', 40), ('GROUP_FILL', 0.8), ('SAFETY_ITEMS', 400)):
+        monkeypatch.setattr(pagelines, name, value)
+    ids = [f'c{i}' for i in range(404)]
+    groups = tuple(pagelines.Group(f's{n}', tuple(ids[n * 27:(n + 1) * 27]), 'section') for n in range(15))
+    page = pagelines.PageSpec('pillar', 'm', 'p', (), None, groups)
+    assert page.items == 404 and page.headings == 15
+    assert [x['line'] for x in pagelines.over_line(page)] == ['safety_items']
+    assert pagelines.beyond_sections(page)
+
+
+def test_a_split_by_whole_sections_is_told_which_cards_are_in_no_section(tmp_path, monkeypatch):
+    """Fix round: the 404-card page was split by whole sections three times and each time left out the cards in no
+    section (11), while the refusal listed only 8 of them. It now lists them all and says why they were missed."""
+    import yaml
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
+    path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
+    next(p for p in tax['pillars'] if p['name'] == '大支柱')['sections'] = [
+        {'name': '向量节', 'cards': ids[:3]}, {'name': '稀疏节', 'cards': ids[3:5]}]
+    path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个问题。',
+            'pillars': [{'name': '向量近似索引', 'why': '向量近似索引。', 'from_sections': ['向量节']},
+                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'from_sections': ['稀疏节']}]}
+    with pytest.raises(AnswerError, match=r'missing 2: .*2 of them are in no section'):
+        regroup.validate(pkt, plan)

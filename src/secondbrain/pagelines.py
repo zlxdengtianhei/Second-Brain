@@ -40,10 +40,11 @@ GROUP_FILL = 0.8
 
 
 def grouped_capacity() -> int:
-    """How many items grouping alone can hold on one page (:data:`HEADINGS` x :data:`GROUP_ITEMS` x
-    :data:`GROUP_FILL`): past this, sections cannot bring the page under the lines, and a split (or a new domain) is
-    the cheapest remedy left."""
-    return int(HEADINGS * GROUP_ITEMS * GROUP_FILL)
+    """How many items grouping alone can hold on one page: :data:`HEADINGS` x :data:`GROUP_ITEMS` x
+    :data:`GROUP_FILL`, and never more than :data:`SAFETY_ITEMS` (a page past the safety line is cut by position
+    however well it is sectioned, so sections cannot be the remedy there; decision D-10). Past it a split (or a new
+    domain) is the cheapest remedy left."""
+    return min(int(HEADINGS * GROUP_ITEMS * GROUP_FILL), SAFETY_ITEMS)
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,8 @@ def over_line(page: PageSpec) -> list[dict]:
     if page.kind == 'residual':
         return []
     out = []
+    if page.items > SAFETY_ITEMS:  # cut into parts however it is grouped (D-10): a line of its own
+        out.append({'line': 'safety_items', 'value': page.items, 'limit': SAFETY_ITEMS})
     if page.headings == 0:
         if page.items > UNGROUPED_ITEMS:
             out.append({'line': 'ungrouped_items', 'value': page.items, 'limit': UNGROUPED_ITEMS})

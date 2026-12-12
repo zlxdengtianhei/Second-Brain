@@ -31,7 +31,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import config, jobs, labels, membership, pagelines, placement, topics
+from . import config, gates, jobs, labels, membership, pagelines, placement, topics
 from . import pointers as pointer_store
 from .cards import essence_of
 from .repillar import NAME_MAX, _ordered
@@ -492,6 +492,8 @@ def validate(packet: dict, candidate: dict) -> dict:
     other_pillars = {p['name'] for p in (packet.get('domain') or {}).get('pillars') or ()} - {
         (packet.get('pillar') or {}).get('name')}
 
+    section_of = {m['id']: m.get('section') for m in packet.get('members') or []}
+
     def exactly_once(assigned, label, need_all):
         if len(assigned) != len(set(assigned)):
             dups = sorted(cid for cid, n in Counter(assigned).items() if n > 1)
@@ -501,7 +503,13 @@ def validate(packet: dict, candidate: dict) -> dict:
             problems.append(f'unknown member ids not on this page: {extra[:8]}')
         missing = sorted(member_set - set(assigned))
         if need_all and missing:
-            problems.append(f'{decision} must place every member (including pointers); missing: {missing[:8]}')
+            # every missing id, up to 60, so one repair can place them all; and say which are in no section,
+            # the cards a split by whole sections (from_sections) leaves out
+            loose = [cid for cid in missing if not section_of.get(cid)]
+            problems.append(f'{decision} must place every member (including pointers); missing {len(missing)}: '
+                            f'{missing[:60]}' + (f'; {len(loose)} of them are in no section of the page, so no '
+                                                 'from_sections reaches them: name them with card_ids'
+                                                 if loose else ''))
 
     if decision == 'section' and not is_map:
         sections = candidate.get('sections')
@@ -680,6 +688,31 @@ def smell_sample(packet: dict, candidate: dict, *, per_group: int, seed: str) ->
             'key': key}
 
 
+def _plan_writer_run(root: Path, job_id: str) -> dict | None:
+    """The run that wrote the plan under judgement (the job's candidate), or None for a plan given to the program."""
+    ref = (jobs.load(root, job_id).get('candidate') or {})
+    if not ref.get('run_id'):
+        return None
+    try:
+        return jobs.load_run(root, job_id, ref['run_id'])
+    except (ValueError, OSError):
+        return None
+
+
+def _smell_families(packet: dict, writer: dict | None, smell_run: dict) -> None:
+    """Refuse a smell check by the plan writer's own model family (the same gate as the independent review,
+    :func:`secondbrain.gates.assess_families`, on the job's review rules): a model files cards under names it would
+    itself have written, so the check would not test whether the names are clear to another reader. Run before the
+    call (the configured model) and after it (the model the gateway reports)."""
+    if writer is None:
+        return
+    try:
+        gates.assess_families(writer, smell_run, jobs.policy_of(packet))
+    except gates.IndependenceError as exc:
+        raise gates.IndependenceError(f'the name smell check must use another model family than the plan writer: '
+                                      f'{exc}') from exc
+
+
 def smell_check(root: Path, job_id: str, packet: dict, candidate: dict, executor, *, threshold: float | None = None,
                 per_group: int | None = None, candidate_sha256: str | None = None) -> dict:
     """Run the name smell check of ``candidate`` with ``executor`` (another model family than the plan's writer) and
@@ -689,6 +722,9 @@ def smell_check(root: Path, job_id: str, packet: dict, candidate: dict, executor
     settings = config.current().regroup
     threshold = settings.smell_pass if threshold is None else threshold
     per_group = settings.smell_per_group if per_group is None else per_group
+    writer = _plan_writer_run(root, job_id)
+    _smell_families(packet, writer, {'model_requested': getattr(executor, 'model', None),
+                                     'attestation': getattr(executor, 'attestation', None)})  # before the call
     sample = smell_sample(packet, candidate, per_group=per_group, seed=job_id)
     if any(not c['essence'] for c in sample['packet']['cards']):  # a brief packet: read the sampled cards' essences
         cards = read_snapshot(root).cards
@@ -701,6 +737,9 @@ def smell_check(root: Path, job_id: str, packet: dict, candidate: dict, executor
     result = executor.run(task)
     if result.status != 'completed' or not isinstance(result.output, dict):
         raise ValueError(f'the smell check model gave no answer: {result.error or result.status}')
+    _smell_families(packet, writer, {'model_requested': getattr(executor, 'model', None),  # what really answered
+                                     'model_reported': result.model_reported,
+                                     'attestation': getattr(result, 'attestation', None)})
     answers = {x.get('id'): x.get('name') for x in result.output.get('items') or [] if isinstance(x, dict)}
     key = sample['key']
     correct = sum(1 for cid, name in key.items() if answers.get(cid) == name)
@@ -1009,6 +1048,14 @@ def run(
     job_id = state['job_id']
     packet = jobs.read_input(root, job_id)
     smell = smell or reviewer
+    if plan_spec is None and not (packet.get('page') or {}).get('sections_can_fit', True) \
+            and getattr(smell, 'name', None) == 'host':
+        # this page may need a split, and a split needs the smell check now, inside this run: a host hand-off
+        # answers later, so say so before any plan is written rather than stop half way
+        raise ValueError('this page may need a split, and a split needs the name smell check, answered by a model '
+                         'of another family than the plan writer within the run; a host executor hands its tasks '
+                         'off instead. Configure an API reviewer ([reviewer] in sb.toml) and run with '
+                         '--executor api, or regroup the pages sections can hold')
 
     if plan_spec is not None:
         proposed = validate(packet, plan_spec)
@@ -1095,6 +1142,9 @@ def retire(root: Path, *, domain: str | None = None, apply_changes: bool = False
                 continue  # a four-level pillar keeps at least one topic
             owner[key] = [x for x in owner[key] if (x.get('name') if isinstance(x, dict) else x) != r['name']]
         done.append(r)
+    if not done:  # every row was one a map must keep (its last pillar, a pillar's last topic): nothing to write
+        return {'status': 'unchanged', 'retired': []}
+    taxes = {moc: tax for moc, tax in taxes.items() if any(r['moc'] == moc for r in done)}
     affected = sorted({d for d, m in ((snapshot.catalog or {}).get('domains') or {}).items()
                        if isinstance(m, dict) and m.get('moc') in taxes})
     pplan = placement.plan(snapshot, taxonomy_overrides=taxes, reason='retire empty sections, groups and pillars',

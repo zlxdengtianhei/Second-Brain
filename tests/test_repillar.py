@@ -209,3 +209,18 @@ def test_a_card_of_a_pillar_with_topics_loses_its_topic_line_in_a_new_pillar(vau
     tax = {p['name']: p for p in taxonomy(vault)['pillars']}
     assert 'topics' not in tax['Fading'] and tax['Memory']['topics']  # the other pillars keep their topics
     assert run(capsys, vault, 'status')['issues'] == []
+
+
+def test_a_new_pillar_stands_in_the_pillar_group_of_the_pillar_its_cards_came_from(flat, capsys):
+    """Judge, item 7 (mutation M5): with the group inheritance disabled the repillar tests still passed."""
+    tax = taxonomy(flat)
+    tax['groups'] = [{'name': 'Mind', 'why': 'How the mind keeps things.', 'order': 1}]
+    for p in tax['pillars']:
+        if p['name'] == 'Memory':
+            p['group'] = 'Mind'
+    (flat / TAX).write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    moving = ids_of(flat, 'Memory')[:1]
+    run(capsys, flat, 'repillar', '--ids', *moving, '--to', 'Forgetting', '--why', 'How fast memories fade.',
+        '--apply')
+    new = next(p for p in taxonomy(flat)['pillars'] if p['name'] == 'Forgetting')
+    assert new.get('group') == 'Mind'

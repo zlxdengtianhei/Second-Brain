@@ -297,9 +297,10 @@ def _taxonomy_structure(taxonomy, moc_title, issues):
 
     ``pillars`` are ordered by ``order`` (falling back to list position, so filenames stay stable); each carries its
     four-level ``topics``, its pillar ``group`` and its ``sections`` (``[{name, why, cards}]``, card ids). ``groups``
-    are the map's pillar groups (``[{name, why, order}]``) by order. Unknown group names, repeated group or section
-    names and catch-all names are issues; the cards are never dropped (a pillar with an unknown group stands
-    ungrouped, a repeated section is read once).
+    are the map's pillar groups (``[{name, why, order}]``) by order. Unknown group names and repeated group or
+    section names are issues; the cards are never dropped (a pillar with an unknown group stands ungrouped, a
+    repeated section is read once). Catch-all names are not checked here: ``sb regroup`` refuses them when it writes
+    a name (:func:`secondbrain.regroup.validate`).
     """
     if not isinstance(taxonomy, dict):
         if taxonomy is None:
@@ -441,6 +442,10 @@ def _map_groups(tax, residual_total):
     if tail:
         groups.append(Group(None, tail, "tail"))
     return groups
+
+
+#: The fields of an issue that say where it is, for telling two issues apart.
+_ISSUE_WHERE = ("moc", "domain", "pillar", "group", "section", "card")
 
 
 def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues):
@@ -832,6 +837,8 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
                 text.append("")
         for cid in g.items:
             card = None if g.kind == "pointers" else cards_by_id.get(cid)
+            if card is not None and cid in pointer_view and card.fm.get("pillar") != p.name:
+                card = None  # a card of this map's other domain, mounted here as a pointer: a pointer line
             if card is None:  # a pointer member, shown from its canonical card
                 text.append(pointer_line(cid))
                 continue
@@ -1058,13 +1065,13 @@ def build_mocs(snapshot, *, affected_domains=None, pointers=None):
                        "card_ids": unknown_domain,
                        "detail": "These cards have a domain outside the catalog; no map reaches them"})
 
-    # Deterministic dedup.
+    # Deterministic dedup: the same finding about the same thing once. The key carries every field that says where
+    # (map, domain, pillar, group, section, card), so two pillars of one map past a line are two findings.
     seen = set()
     deduped = []
     for it in issues:
-        key = (it.get("code"),
-               str(it.get("card") or it.get("moc") or it.get("domain") or ""),
-               str(tuple(it.get("card_ids") or ())))
+        key = (it.get("code"),) + tuple(str(it.get(k) or "") for k in _ISSUE_WHERE) + (
+            str(tuple(it.get("card_ids") or ())),)
         if key in seen:
             continue
         seen.add(key)

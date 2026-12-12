@@ -170,3 +170,33 @@ def test_the_map_pages_reach_every_label_of_how_pillars_connect(vault, capsys, l
         for part in [p for p in __import__('re').split(r'%[sd]', value) if p.strip()]:
             assert part in text, (key, part)
     assert graph.counts
+
+
+def test_after_flatten_ingest_writes_a_new_card_without_a_topic_and_the_map_reaches_it(tmp_path, monkeypatch, capsys):
+    """D-10 (3): after `sb flatten` (pillars without topics; their old topics are sections), a card ingested into a
+    pillar stores its domain and pillar and no `topic:`, and its pillar page lists it (in the unsectioned part)."""
+    import copy as copy_module
+    from secondbrain.pipelines import ingest
+    from tests import ingest_helpers as h
+    from tests.test_ingest import executors
+    monkeypatch.setenv('SECONDBRAIN_STATE_DIR', str(tmp_path / 'state'))
+    root = h.build_ingest_vault(tmp_path / 'vault')
+    run(capsys, root, 'refresh', '--apply')
+    run(capsys, root, 'flatten', '--domain', h.DOMAIN, '--apply')
+    pillars = {p['name']: p for p in read_snapshot(root).taxonomies[h.CATALOG['domains'][h.DOMAIN]['moc']]['pillars']}
+    assert levels.is_flat(pillars[h.PILLAR])
+    card = {**copy_module.deepcopy(h.CARDS['lantern-queue']), 'topic': h.PILLAR}
+    candidate = {'cards': [card], 'new_topics': [], 'coverage': h.coverage(['lantern-queue'])}
+    review = {'cards': [{'slug': 'lantern-queue', 'decision': 'accept', 'reason': 'faithful and atomic',
+                         'overlap': 'distinct'}],
+              'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'every paragraph is handled'}}
+    producer, reviewer, _seen = executors([candidate], [review])
+    prepared = ingest.prepare(root, root / '00_Inbox' / h.SOURCE_NAME)
+    result = ingest.advance(root, prepared['job_id'], producer=producer, reviewer=reviewer)
+    assert result['status'] == 'applied', result
+    [made] = result['produced']
+    fm = frontmatter(root / made['path'])
+    assert fm['pillar'] == h.PILLAR and 'topic' not in fm
+    pages = [p.read_text(encoding='utf-8') for p in (root / '20_MOCs').rglob('*.md')]
+    assert any(made['path'] in t and ('# %s · %s' % (h.CATALOG['domains'][h.DOMAIN]['moc'], h.PILLAR)) in t
+               for t in pages)

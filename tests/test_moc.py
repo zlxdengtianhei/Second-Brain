@@ -485,3 +485,45 @@ def test_review_card_metas_gather_the_overlap_index_once(monkeypatch):
     assert len(calls) == 1
     noted = {m.id for m in metas if m.overlap_notice}
     assert noted == {"c1", "c2"}
+
+
+def test_two_pillars_of_one_map_past_the_safety_line_are_two_issues(monkeypatch):
+    """Judge, item 1: issues were told apart only by (code, map, card ids), so a second pillar past the safety line
+    (and a second unknown pillar group) of the same map was dropped. Each pillar is its own finding."""
+    monkeypatch.setattr(moc, "SAFETY_ITEMS", 5)
+    monkeypatch.setattr(pagelines, "SAFETY_ITEMS", 5)
+    cat = catalog({"attention": "Example Attention Map"})
+    frag = {**REAL_FRAG, "pillars": [{**p, "group": "没有这个组%d" % i} for i, p in enumerate(REAL_FRAG["pillars"])]}
+    cards = {}
+    for i in range(1, 15):
+        pillar = REAL_PILLARS[i % 2]
+        cards["c%d" % i] = make_card(i, "attention", pillar, REAL_TOPICS[pillar][0])
+    snap = snapshot(cards, {REAL_FRAG["title"]: frag}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    over = sorted(i["pillar"] for i in proj.issues if i["code"] == "page_over_safety_line")
+    assert over == sorted(REAL_PILLARS)
+    unknown = sorted(i["pillar"] for i in proj.issues if i["code"] == "pillar_group_unknown")
+    assert unknown == sorted(REAL_PILLARS)
+
+
+def test_a_pointer_of_a_shared_map_listed_in_a_section_is_shown_as_a_pointer():
+    """Judge, not blocking: on a map two domains share, a card of domain A mounted as a pointer under domain B's
+    pillar and listed in that pillar's section was rendered as its canonical card line (the map's cards include
+    domain A's)."""
+    from secondbrain import pointers as pointer_store
+    cat = catalog({"attention": "Example Attention Map", "llm": "Example Attention Map"})
+    home, other = REAL_PILLARS[0], REAL_PILLARS[1]
+    frag = {**REAL_FRAG, "pillars": [
+        {**REAL_FRAG["pillars"][0]},
+        {**REAL_FRAG["pillars"][1], "sections": [{"name": "借来的节", "cards": ["c1", "c2"]}]}]}
+    for p in frag["pillars"]:
+        p.pop("topics", None)
+    cards = {"c1": make_card(1, "attention", home), "c2": make_card(2, "llm", other)}
+    row = pointer_store.make_row("llm", other, "c1", at="2026-12-04T12:00:00Z", job_id="seed")
+    snap = snapshot(cards, {REAL_FRAG["title"]: frag}, cat)
+    proj = moc.build_mocs(snap, pointers=[row])
+    page = next(t for t in page_texts(proj).values() if t.split("\n# ", 1)[-1].startswith(
+        "%s · %s" % (REAL_FRAG["title"], other)))
+    line = next(l for l in page.splitlines() if "c1.md" in l)
+    marker = labels.moc()["pointer_line"].split("%s")[1]  # the words between the link and the domain
+    assert marker in line, line
