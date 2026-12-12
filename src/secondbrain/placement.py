@@ -571,26 +571,28 @@ def verify_invariants(
             shown = '; '.join(f'{page} <- {", ".join(files)}' for page, files in linked.items())
             violations.append(InvariantViolation('I5_removed_page_referrer', f'removed pages still referenced: {shown}'))
 
-    # -- I6: a page the plan touched is within its lines (secondbrain.pagelines) unless a keep record names it --
+    # -- I6: a page the plan touched is not left where only a split or a new domain could answer its lines
+    #    (secondbrain.pagelines.beyond_sections), unless a keep record names it: a page sections can still hold is
+    #    the cheaper step's to finish (`sb regroup` sections it next); `sb regroup` itself checks its own decision
+    #    against the lines exactly --
     touched_set = set(touched_pillars)
     if touched_set:
         from .moc import page_plan
-        from .pagelines import over_line, whole
+        from .pagelines import beyond_sections, grouped_capacity, over_line, whole
         doms = sorted({d for d, _ in touched_set})
         for page in whole(page_plan(snapshot, pointers=rows, domains=doms)):
             if page.kind not in ('pillar', 'map'):
                 continue
             for dom in page.domains:
                 key = (dom, page.pillar)  # a map's root page is (domain, None)
-                if key not in touched_set or key in kept_set:
+                if key not in touched_set or key in kept_set or not beyond_sections(page):
                     continue
-                lines = over_line(page)
-                if lines:
-                    shown = ', '.join(f"{x['line']} {x['value']} > {x['limit']}" for x in lines[:3])
-                    violations.append(InvariantViolation(
-                        'I6_touched_page_over_line',
-                        f'touched page {page.path!r} ({key!r}) is past its lines without a keep record: {shown}',
-                    ))
+                shown = ', '.join(f"{x['line']} {x['value']} > {x['limit']}" for x in over_line(page)[:3])
+                violations.append(InvariantViolation(
+                    'I6_touched_page_beyond_sections',
+                    f'touched page {page.path!r} ({key!r}) lists {page.items} items, more than sections can hold '
+                    f'({grouped_capacity()}), and is past its lines without a keep record: {shown}',
+                ))
 
     # -- I7: Entry reachable card set == membership.members for every built MOC --
     catalog_domains = (snapshot.catalog or {}).get('domains') or {}

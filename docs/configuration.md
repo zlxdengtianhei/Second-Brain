@@ -203,6 +203,13 @@ Maps a substring of a model name to a family, for the independent-review check. 
 
 Details: [export.md](export.md).
 
+### `[regroup]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `smell_pass` | 0.8 | Share of sampled cards another model family must file under the right new name, given only the names and their one-line why, before `sb regroup` splits a pillar or carves a new domain. Below it the groups stay headings on the page ([explain.md](explain.md#when-a-page-grows)). The check runs on the reviewer model. |
+| `smell_per_group` | 5 | Cards sampled per new name (all of them when a name has fewer). |
+
 ### `[taxonomy]` and `[git]`
 
 | Key | Default | Meaning |
@@ -230,6 +237,6 @@ Details: [export.md](export.md).
 | `api` | `httpx` | the API executor |
 | `mcp` | `mcp` | `sb serve` |
 | `review` | `fsrs` (pinned) | `sb review`, `sb today` and the review page of `sb daily` (without it, `sb daily` writes `HOME.md` only); the review totals in `sb status` |
-| `curate` | `networkx` | the split proposals for topics past 25 cards in `sb curate` |
+| `curate` | `networkx` | the split proposals for headings past 40 items in `sb curate` and the Louvain hints of `sb regroup` |
 | `export` | `markdown`, `pymdown-extensions` | `sb export --html` |
 | `test` | all of the above and `pytest` | running the tests |

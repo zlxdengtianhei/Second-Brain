@@ -26,7 +26,7 @@ from .cards import VIEWS, view, view_chars
 from .executors.base import CHUNK_TOO_LARGE
 
 VIAS = ('named', 'written', 'words', 'hop', 'shelf')
-#: Shelf size: one map page lists at most this many cards of a topic (``moc.MAX_TOPIC``).
+#: Shelf size: how many cards of one topic a review shelf holds (its own number; map pages have their own lines).
 SHELF_MAX = 25
 
 

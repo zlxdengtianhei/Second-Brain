@@ -166,12 +166,15 @@ def parser():
     explain.add_argument('--job', help='Continue this explain job (after host sub-agents submitted)')
     explain.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
     explain.add_argument('--prepare-only', action='store_true', help='Freeze the tree; no model call')
-    regroup = sub.add_parser('regroup', help='Closed-loop regrouping of an oversize pillar (home cards + pointers): '
-                             'batch-plan with a model or --plan and apply atomically via placement')
-    regroup.add_argument('--pillar', help='Target pillar (omit to auto-pick the largest oversize pillar)')
+    regroup = sub.add_parser('regroup', help='Closed-loop regrouping of a map page past its lines: section it, or '
+                             'split the pillar / carve a new domain when sections cannot hold it (after the name '
+                             'smell check), or keep; batch-plan with a model or --plan, apply atomically via placement')
+    regroup.add_argument('--pillar', help='The pillar whose page to regroup (omit to pick the worst page past a line)')
     regroup.add_argument('--domain', help='Its domain (when the pillar name is in several, or to filter --scan)')
-    regroup.add_argument('--scan', action='store_true', help='List oversize pillars (home + pointers >= threshold)')
-    regroup.add_argument('--threshold', type=int, help='Override PILLAR_REVIEW_AT signal threshold')
+    regroup.add_argument('--map', action='store_true', help="Regroup the domain's map root page (its pillars)")
+    regroup.add_argument('--scan', action='store_true', help='List the map pages past a line, worst first')
+    regroup.add_argument('--retire', action='store_true',
+                         help='Remove empty sections, pillar groups and pillars (no model); preview unless --apply')
     regroup.add_argument('--plan', type=Path, help='Apply/preview a validated regroup plan JSON directly')
     regroup.add_argument('--job', help='Continue or apply this regroup job')
     regroup.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
@@ -294,35 +297,45 @@ def _explain(args, root: Path) -> dict:
 
 
 def _regroup(args, root: Path) -> dict:
-    """`sb regroup`: closed-loop oversize pillar regrouping via :mod:`secondbrain.regroup` & `placement`."""
+    """`sb regroup`: closed-loop regrouping of a map page via :mod:`secondbrain.regroup` & `placement`."""
     from . import regroup
     from .executors.factory import build
     from .vault import read_snapshot
     if args.scan:
-        oversize = regroup.scan_oversize(read_snapshot(root), threshold=args.threshold, domain=args.domain)
-        return {'status': 'scanned', 'oversize': oversize, 'count': len(oversize)}
-    if args.plan:
-        plan_spec = json.loads(Path(args.plan).read_text(encoding='utf-8'))
-        return regroup.run(
-            root, domain=args.domain, pillar=args.pillar, plan_spec=plan_spec,
-            apply_changes=args.apply, threshold=args.threshold,
-        )
-    if args.prepare_only:
-        job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
-                                             threshold=args.threshold)['job_id']
-        return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
-    if args.job and jobs.load(root, args.job).get('candidate'):
-        return regroup.apply(root, args.job, dry_run=not args.apply, require_review=not args.no_review)
+        rows = regroup.scan(read_snapshot(root), domain=args.domain)
+        return {'status': 'scanned', 'over_line': rows, 'count': len(rows)}
+    if args.retire:
+        return regroup.retire(root, domain=args.domain, apply_changes=args.apply)
     settings = config.current()
     writer = settings.explain.writer or settings.export.writer
     reviewer = settings.explain.reviewer or settings.export.reviewer
     if writer or reviewer:
         settings = replace(settings, producer=writer or settings.producer, reviewer=reviewer or settings.reviewer)
-    producer, review = build(settings, args.executor, vault=str(root))
+
+    def models():
+        return build(settings, args.executor, vault=str(root))
+    if args.plan:
+        plan_spec = json.loads(Path(args.plan).read_text(encoding='utf-8'))
+        smell = None
+        if plan_spec.get('decision') in regroup.SMELL_DECISIONS:
+            smell = models()[1]  # the name smell check: the reviewer, another family than the writer
+        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, plan_spec=plan_spec,
+                           smell=smell, apply_changes=args.apply)
+    if args.prepare_only:
+        job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
+                                             map_page=args.map)['job_id']
+        return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
+    if args.job and jobs.load(root, args.job).get('candidate'):
+        smell = None
+        if jobs.artifact(root, jobs.load(root, args.job), 'candidate').get('decision') in regroup.SMELL_DECISIONS:
+            smell = models()[1]
+        return regroup.apply(root, args.job, dry_run=not args.apply, require_review=not args.no_review,
+                             smell_executor=smell)
+    producer, review = models()
     return regroup.run(
-        root, domain=args.domain, pillar=args.pillar, producer=producer,
-        reviewer=None if args.no_review else review,
-        apply_changes=args.apply, threshold=args.threshold, require_review=not args.no_review,
+        root, domain=args.domain, pillar=args.pillar, map_page=args.map, producer=producer,
+        reviewer=None if args.no_review else review, smell=review,
+        apply_changes=args.apply, require_review=not args.no_review,
     )
 
 

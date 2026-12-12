@@ -32,9 +32,11 @@ GROUP_ITEMS = 40
 #: reported (``page_over_safety_line``), never cut silently, and the parts name no topic.
 SAFETY_ITEMS = 400
 
-#: How many items grouping alone can hold on one page: past this, sections cannot bring the page under the lines,
-#: and a split (or a new domain) is the cheapest remedy left.
-GROUPED_CAPACITY = HEADINGS * GROUP_ITEMS
+
+def grouped_capacity() -> int:
+    """How many items grouping alone can hold on one page: past this, sections cannot bring the page under the
+    lines, and a split (or a new domain) is the cheapest remedy left."""
+    return HEADINGS * GROUP_ITEMS
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,12 @@ def over_line(page: PageSpec) -> list[dict]:
     return out
 
 
+def beyond_sections(page: PageSpec) -> bool:
+    """True when ``page`` is past a line and sections alone could not bring it back (more items than
+    :func:`grouped_capacity`): only a split, a new domain or a recorded keep answers it."""
+    return bool(over_line(page)) and page.items > grouped_capacity()
+
+
 def whole(pages) -> list[PageSpec]:
     """``pages`` with the parts of a page cut at the safety line joined back into one: the lines judge what the
     reader would face without the cut."""
@@ -129,7 +137,7 @@ def whole(pages) -> list[PageSpec]:
 def over(pages) -> list[dict]:
     """Every page past a line, worst first: ``[{path, kind, moc, domains, pillar, items, headings, largest_group,
     lines, sections_can_fit}]``. ``sections_can_fit``: grouping alone could bring the page under the lines
-    (:data:`GROUPED_CAPACITY`), so a split or a new domain would skip the cheaper step."""
+    (:func:`grouped_capacity`), so a split or a new domain would skip the cheaper step."""
     rows = []
     for p in whole(pages):
         lines = over_line(p)
@@ -138,7 +146,7 @@ def over(pages) -> list[dict]:
         rows.append({'path': p.path, 'kind': p.kind, 'moc': p.moc, 'domains': list(p.domains),
                      'pillar': p.pillar, 'items': p.items, 'headings': p.headings,
                      'largest_group': p.largest_group, 'lines': lines,
-                     'sections_can_fit': p.items <= GROUPED_CAPACITY})
+                     'sections_can_fit': p.items <= grouped_capacity()})
     rows.sort(key=lambda r: (-severity(r), r['path']))
     return rows
 

@@ -416,7 +416,7 @@ Besides `produced`, `pending`, `needs_taxonomy`, `out_of_scope`, `new_topics`, `
 
 The list is made each time from the vault and the jobs; nothing new is stored. `sb status` gives the counts under `owner_items`.
 
-`sb status` also reports topic sizes under `topics`: the topics past one map page (25 cards), each with the `sb curate --domain <slug>` command for its domain; the number of curated topics that no card uses; and the number of cards filed under a topic their taxonomy does not list. For each topic past 25 cards, `sb curate` gets a proposal of how its cards group by the relations among them (`split_proposals`). It is only a hint: `sb curate` still decides, and no card changes. A group of fewer than 5 cards joins the group it links to most, or is listed as scattered; a group still past 25 cards says it needs a second round. The proposal needs the `curate` extra (`networkx`). On the 10 largest topics of a large vault, an independent reviewer found the proposed groups reasonable for 9.
+`sb status` also reports map pages under `pages`: the pages past a line (`over_line`; see [Explain](explain.md#when-a-page-grows) for the lines), each with the `sb regroup` command, and the empty sections, pillar groups and pillars (`retire`). For each heading past 40 items, and each unheaded pillar page past 25, `sb curate` gets a proposal of how its cards group by the relations among them (`split_proposals`). It is only a hint: `sb curate` still decides, and no card changes. A group of fewer than 5 cards joins the group it links to most, or is listed as scattered; a group still past 40 cards says it needs a second round. The proposal needs the `curate` extra (`networkx`). On the 10 largest topics of a large vault, an independent reviewer found the proposed groups reasonable for 9.
 
 ## Settings a job keeps
 
@@ -465,7 +465,7 @@ These commands use the same produce, review and gate pattern on cards that are a
 | `sb refresh` | previews the MOC pages that would change; `--apply` writes them. In a vault with MOC pages from elsewhere, the first `--apply` also adds the Breadcrumbs field `BC-list-note-field: down` to each page ([details](new-vault.md#4-check-and-generate-the-maps)) |
 | `sb classify --domain <slug>` | proposes pillar and topic for cards that have none (`--repair-invalid` for cards whose classification is no longer legal) |
 | `sb backlog` | runs classification over a whole domain or vault in batches |
-| `sb curate --domain <slug>` | proposes changes to the pillars and topics of existing domains; for a topic past 25 cards it gets a proposal of how to split it ([above](#what-waits-for-you)) |
+| `sb curate --domain <slug>` | proposes changes to the pillars and topics of existing domains; for a heading past 40 items it gets a proposal of how to split it ([above](#what-waits-for-you)) |
 | `sb relocate --source-job <job>` | moves cards to another domain when a classification review suggested it |
 | `sb repillar --plan <file>` | files cards under another pillar of their domain from a JSON plan or cards named with `--ids … --to <pillar>` ([explain.md](explain.md#carrying-out-a-manual-split-sb-repillar)) |
 | `sb domcreate --domain <slug> ...` | proposes a new domain from cards that already exist; a pillar its moves leave without cards is removed in the same transaction |

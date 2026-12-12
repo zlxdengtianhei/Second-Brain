@@ -16,19 +16,22 @@ sb flatten --domain <slug> --apply    # one recoverable transaction
 sb recover <job> --rollback           # every byte back
 ```
 
-它只改：`topics` 列表、每张已分类卡的 `topic` 一行（卡的其余字节不动）、它们在登记表里的 `topic`、地图页。新地图不再有的支柱页会删掉，原字节留在回滚日志里。结果里的 `topics_before` 记着每张卡原来的主题。
+每个主题变成所在支柱的一个分节，按卡 id 写进分类文件，支柱页上的小标题照旧。它只改：分类文件的 `topics` 列表与 `sections`、每张已分类卡的 `topic` 一行（卡的其余字节不动）、它们在登记表里的 `topic`、地图页。新地图不再有的支柱页会删掉，原字节留在回滚日志里。结果里的 `topics_before` 记着每张卡原来的主题。
 
-## 支柱变大时
+## 页变长时
 
-三层的支柱到 50 张卡，`sb status` 就列出它（`topics.oversize`，`level: pillar`），并按卡之间的关系给一份怎样分组的提议（与主题拆分提议同一方法）。40 张不提。这个数是“再看一眼”的参考线，不是上限。
+线定在生成的页上，不定在层数上（`secondbrain.pagelines`）：没有小标题的页列到 25 项还扫得过来；有小标题的页，至多 15 个小标题、每个小标题下至多 40 项。页不再按位置切成 p1、p2；只有过了 400 项的安全线才切，并在 `sb refresh` 里报 `page_over_safety_line`。这些数是“再看一眼”的信号线，由树测试的读数调，不是上限。
 
-拆不拆、怎样拆，要看卡讲的是什么。`sb regroup` 走完成批判加原子落地闭环：
+`sb status` 在 `pages.over_line` 里列出过线的页（最严重的在前，带 `sb regroup` 命令），在 `pages.retire` 里列出空的分节、支柱组和支柱。`sb regroup` 走“成批判、原子落地”的闭环，从最便宜的动作起：
 
 ```bash
-sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply
+sb regroup --scan                                              # pages past a line
+sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
+sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
-程序先冻结证据：领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题与本质），以及 Louvain 提示分组。`sb regroup` 产出 `keep`、`split_pillars` 或 `new_domain`，经复核后直接通过 `placement` 单事务落地。库往宽长（支柱拆成支柱、一部分拆成新领域），始终三层。
+程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 项；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 5 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
 
 ### 手动挪卡：`sb repillar`
 

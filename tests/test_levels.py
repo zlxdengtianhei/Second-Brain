@@ -1,5 +1,6 @@
 """Three levels (domain, pillar, card): a pillar without topics files its cards directly; `sb flatten` moves a map
-there; the map shows how its pillars connect; a pillar is looked at again from 50 cards."""
+there and keeps its topics as the pillars' sections; the map shows how its pillars connect; a pillar page without
+sections is looked at again past 25 items."""
 import json
 import shutil
 from pathlib import Path
@@ -64,6 +65,9 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
     assert applied['status'] == 'applied'
     tax = yaml.safe_load((vault / tax_rel).read_text(encoding='utf-8'))
     assert all('topics' not in p for p in tax['pillars'])
+    old_tax = yaml.safe_load(before[vault / tax_rel].decode('utf-8'))
+    for old_p, new_p in zip(old_tax['pillars'], tax['pillars']):  # each topic is now a section, by card id
+        assert [s['name'] for s in new_p['sections']] == list(dict.fromkeys(old_p['topics']))
     learning = [p for p in (vault / '10_Knowledge' / 'learning').glob('*.md')]
     assert learning and all('topic' not in frontmatter(p) for p in learning)
     for p in learning:  # only the topic line went: the body and every other field stay
@@ -71,6 +75,8 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
         new_fm, new_body = parse_note(p.read_bytes())
         assert new_body == old_body and {k: v for k, v in old_fm.items() if k != 'topic'} == new_fm
         assert applied['topics_before'][new_fm['id']] == old_fm['topic']
+        pillar = next(x for x in tax['pillars'] if x['name'] == new_fm['pillar'])
+        assert [s['name'] for s in pillar['sections'] if new_fm['id'] in s['cards']] == [old_fm['topic']]
     other = vault / '10_Knowledge' / 'statistics'
     assert all(p.read_bytes() == before[p] for p in other.glob('*.md'))  # another map is not touched
     registry = json.loads((vault / '_data' / 'notes_registry.json').read_text(encoding='utf-8'))
@@ -83,7 +89,7 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
     snapshot = read_snapshot(vault)
     assert all(c.fm['topic'] == c.fm['pillar'] for c in snapshot.cards.values() if c.domain == 'learning')
     page = (vault / '20_MOCs' / 'How We Learn' / '02Studystrategies--01.md').read_text(encoding='utf-8')
-    assert '\n## Spacing' not in page and '[[10_Knowledge/learning/' in page  # cards stand under the pillar
+    assert '\n## Spacing' in page and '[[10_Knowledge/learning/' in page  # the topic heading is now a section
 
     run(capsys, vault, 'recover', applied['job_id'], '--rollback')
     assert {p: p.read_bytes() for p in vault.rglob('*') if p.is_file() and p in before} == before

@@ -21,26 +21,44 @@ sb flatten --domain <slug> --apply    # one recoverable transaction
 sb recover <job> --rollback           # every byte back
 ```
 
-The command changes only the `topics` lists, the `topic` line of each classified card (every other byte of the card
-stays), the `topic` of their registry notes, and the map pages. A pillar page the new map no longer has is removed;
+Each topic becomes a section of its pillar, listed by card id in the taxonomy file, so the pillar page keeps its
+headings. The command changes only the `topics` lists and `sections` of the taxonomy file, the `topic` line of each
+classified card (every other byte of the card stays), the `topic` of their registry notes, and the map pages. A pillar page the new map no longer has is removed;
 its bytes stay in the rollback journal. The result lists `topics_before` per card.
 
-## When a pillar grows
+## When a page grows
 
-`sb status` lists a three-level pillar from 50 cards (`topics.oversize` with `level: pillar`), with a proposal of how
-its cards group by their relations (the method of the topic split proposals). 40 cards stay together. The number
-is a reference for looking again, not a limit.
+The lines are on the generated page, not on how deep the map is (`secondbrain.pagelines`): a page without headings
+reads well up to 25 items; a page with headings, up to 15 headings of at most 40 items each. A page is not cut into
+numbered parts by position; only past a safety line of 400 items is it cut, and `sb refresh` reports that
+(`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
 
-Whether it should split, and how, depends on what the cards say. `sb regroup` runs the closed loop (plan + atomic apply via `placement`):
+`sb status` lists the pages past a line under `pages.over_line` (worst first, with the `sb regroup` command), and
+the empty sections, pillar groups and pillars under `pages.retire`. `sb regroup` runs the closed loop (plan + atomic
+apply via `placement`), from the cheapest remedy up:
 
 ```bash
-sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply
+sb regroup --scan                                              # pages past a line
+sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
+sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
-The program freezes the evidence: the domain's question and pillars, the pillar's `why`, all member cards (home cards
-plus cross-domain pointers, title and essence), and Louvain hint groups. `sb regroup` produces `keep`, `split_pillars`,
-or `new_domain`, validates and reviews it, and applies it atomically via `placement`. The vault grows sideways (pillars
-into pillars, a part into a new domain) and keeps three levels.
+The program freezes the evidence: the page's size and the lines it is past, the domain's question and pillars, the
+pillar's `why`, all member cards (home cards plus cross-domain pointers, title, essence and current section), and
+Louvain hint groups. The model answers one decision:
+
+- `section`: headings on the page (a pillar's sections, a map's pillar groups), written to the taxonomy file only;
+- `split_pillars` or `new_domain`: only when sections cannot hold the page (more than 15 × 40 items); each current
+  section follows its cards. Before either runs, the **name smell check**: another model family gets only the new
+  names and their one-line why and files a sample of the cards under them (5 per name, or all); below
+  `[regroup] smell_pass` (0.8) the groups become sections of the page instead, or `keep` when sections cannot hold
+  them, with the reason recorded;
+- `keep`: with a reason and `revisit_when`.
+
+The answer is validated (no catch-all names, every member placed once, the resulting pages within their lines, no
+skipped step), reviewed, and applied atomically via `placement`; `placement_log.jsonl` records what the structure
+change did.
 
 ### Carrying out a manual split: `sb repillar`
 

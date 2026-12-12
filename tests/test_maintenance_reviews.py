@@ -90,9 +90,9 @@ def regroup_job(tmp_path):
     ids = [m['id'] for m in pkt['members']]
     half = max(1, len(ids) // 2)
     plan = {
-        'decision': 'split_pillars',
-        'argument': 'Split into two cohesive sibling pillars based on study mechanisms.',
-        'pillars': [
+        'decision': 'section',
+        'argument': 'Two sections by study mechanism; the page stays one page.',
+        'sections': [
             {'name': 'Retrieval practice', 'why': 'Active recall strategies.', 'card_ids': ids[:half]},
             {'name': 'Elaboration', 'why': 'Connecting new knowledge.', 'card_ids': ids[half:]},
         ],

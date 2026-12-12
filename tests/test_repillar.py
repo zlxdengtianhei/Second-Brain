@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from secondbrain import cli, config, domcreate, gates, jobs, topics
+from secondbrain import cli, config, domcreate, gates, jobs, pagelines
 from secondbrain.executors.fake import FakeExecutor
 from secondbrain.runner import run_job
 from secondbrain.vault import parse_note, read_snapshot
@@ -179,7 +179,7 @@ def test_domcreate_takes_out_the_pillar_its_moves_empty(vault, capsys):
     assert not (vault / MAP / '01Memory--01.md').exists()
     status = run(capsys, vault, 'status')
     assert status['issues'] == []
-    assert not [e for e in topics.hints(read_snapshot(vault))['empty'] if e['pillar'] == 'Memory']
+    assert not [e for e in pagelines.hints(read_snapshot(vault))['retire'] if e.get('pillar', e['name']) == 'Memory']
     assert all(c.domain == 'memory' for c in read_snapshot(vault).cards.values() if c.id in memory)
     assert snapshot.cards[memory[0]].domain == 'learning'
     run(capsys, vault, 'recover', 'dc', '--rollback')

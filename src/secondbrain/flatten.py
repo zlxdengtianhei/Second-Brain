@@ -1,11 +1,15 @@
-"""`sb flatten`: move a map to three levels (domain, pillar, card).
+"""`sb flatten`: move a map to three levels (domain, pillar, card), its topics kept as the pillars' sections.
 
-Each pillar of the map loses its topics: its cards then stand directly under it (:mod:`secondbrain.levels`). The
-command changes only what that takes, in one recoverable transaction: the ``topics`` lists of the taxonomy file,
-the ``topic`` line of each classified card of the map (every other byte of the card stays), the ``topic`` of
-their registry notes, and the generated map pages (rebuilt; a pillar page the new map no longer has is removed).
-It makes no judgement of meaning, so it asks no model: the topics a card was filed under are kept in the result
-(``topics_before``), and `sb recover --rollback <job>` puts every byte back. Without ``apply`` it only plans.
+Each pillar of the map loses its topics: its cards then stand directly under it (:mod:`secondbrain.levels`), and
+each topic becomes a section of the pillar, listed by card id in the taxonomy file (in the taxonomy's topic order;
+a card filed under a topic the taxonomy does not list, such as a number YAML read from ``topic: 1.10``, gets a
+section of that name after them). The pillar page keeps its headings; only where they are stored changes: the
+taxonomy, not the card. The command changes only what that takes, in one recoverable transaction: the ``topics``
+lists and ``sections`` of the taxonomy file, the ``topic`` line of each classified card of the map (every other byte
+of the card stays), the ``topic`` of their registry notes, and the generated map pages (rebuilt; a pillar page the
+new map no longer has is removed). It makes no judgement of meaning, so it asks no model: the topics a card was
+filed under are kept in the result (``topics_before``), and `sb recover --rollback <job>` puts every byte back.
+Without ``apply`` it only plans.
 
 Cards without a valid pillar keep their frontmatter; they stay on the map's unclassified page, as before.
 """
@@ -75,6 +79,14 @@ def referrers(root: Path, removed: list[str], written: dict) -> dict:
     return {page: sorted(files) for page, files in found.items() if files}
 
 
+def _section_name(topic) -> str | None:
+    """A stored topic as a section name (YAML may have read ``1.10`` as a number); ``None`` for none."""
+    if topic is None or isinstance(topic, bool):
+        return None
+    text = str(topic).strip()
+    return text or None
+
+
 def _job_id(moc: str, fingerprint: str) -> str:
     return 'flatten-' + digest(json.dumps([moc, fingerprint], ensure_ascii=False).encode('utf-8'))[:16]
 
@@ -104,6 +116,9 @@ def plan(root: Path, domain: str) -> dict:
 
     topics_before, unclassified = {}, []
     move_objs: list[placement.Move] = []
+    # the topic each card (or pointer) was filed under, per four-level pillar: it becomes that pillar's section
+    filed: dict[str, dict[str, list]] = {name: {t: [] for t in dict.fromkeys(ts)}
+                                         for name, ts in topics_by_pillar.items()}
     for card in sorted((c for c in snapshot.cards.values() if c.domain in sharing), key=lambda c: c.path):
         stored, _ = parse_note(card.raw)
         if stored.get('pillar') not in pillars:
@@ -112,6 +127,8 @@ def plan(root: Path, domain: str) -> dict:
         if 'topic' not in stored:
             continue
         topics_before[card.id] = stored.get('topic')
+        if stored['pillar'] in filed and _section_name(stored.get('topic')):
+            filed[stored['pillar']].setdefault(_section_name(stored['topic']), []).append(card.id)
         move_objs.append(placement.Move(card.id, card.domain, stored['pillar'], stored['pillar']))
 
     # Also clear stored topic on any cross-domain pointer in this flattened map
@@ -119,6 +136,12 @@ def plan(root: Path, domain: str) -> dict:
     for row in pointer_store.load(root):
         if row.get('domain') in sharing and row.get('pillar') in pillars and 'topic' in row:
             ptr_moves.append(placement.PointerMove(row['domain'], row['pillar'], row['pillar'], row['into']))
+            if row['pillar'] in filed and _section_name(row.get('topic')):
+                filed[row['pillar']].setdefault(_section_name(row['topic']), []).append(row['into'])
+    for name, by_topic in filed.items():
+        kept = [s for s in pillars[name].get('sections') or [] if isinstance(s, dict)]
+        taken = {s.get('name') for s in kept}
+        pillars[name]['sections'] = kept + [{'name': t, 'cards': ids} for t, ids in by_topic.items() if t not in taken]
 
     pplan = placement.plan(
         snapshot,
@@ -138,6 +161,7 @@ def plan(root: Path, domain: str) -> dict:
             'job_id': job, 'placement_plan': pplan,
             'report': {'moc': moc, 'domains': sharing, 'pillars': len(pillars),
                        'pillars_flattened': len(topics_by_pillar), 'topics_removed': topics_by_pillar,
+                       'sections_written': {n: len(pillars[n]['sections']) for n in filed},
                        'cards_changed': len(topics_before), 'cards_unclassified_kept': unclassified,
                        'pages_written': staged.pages_written, 'pages_removed': staged.pages_removed,
                        'topics_before': topics_before, 'projection_issues': staged.projection.issues}}
