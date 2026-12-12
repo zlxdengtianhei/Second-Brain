@@ -16,33 +16,43 @@ sb flatten --domain <slug> --apply    # one recoverable transaction
 sb recover <job> --rollback           # every byte back
 ```
 
-它只改：`topics` 列表、每张已分类卡的 `topic` 一行（卡的其余字节不动）、它们在登记表里的 `topic`、地图页。新地图不再有的支柱页会删掉，原字节留在回滚日志里。结果里的 `topics_before` 记着每张卡原来的主题。
+每个主题变成所在支柱的一个分节，按卡 id 写进分类文件，支柱页上的小标题照旧。它只改：分类文件的 `topics` 列表与 `sections`、每张已分类卡的 `topic` 一行（卡的其余字节不动）、它们在登记表里的 `topic`、地图页。新地图不再有的支柱页会删掉，原字节留在回滚日志里。结果里的 `topics_before` 记着每张卡原来的主题。
 
-## 支柱变大时
+## 页变长时
 
-三层的支柱到 50 张卡，`sb status` 就列出它（`topics.oversize`，`level: pillar`），并按卡之间的关系给一份怎样分组的提议（与主题拆分提议同一方法）。40 张不提。这个数是“再看一眼”的参考线，不是上限。
+线定在生成的页上，不定在层数上（`secondbrain.pagelines`）：没有小标题的页列到 25 项还扫得过来；有小标题的页，至多 15 个小标题、每个小标题下至多 40 项。页不再按位置切成 p1、p2；只有过了 400 项的安全线才切，在分节之间切（只有一节本身就过线时才在节内切，报 `section_over_safety_line`），各部分的页名与地图页上的链接写它的首节到末节，并在 `sb refresh` 里报 `page_over_safety_line`。这些数是“再看一眼”的信号线，由树测试的读数调，不是上限。
 
-拆不拆、怎样拆，要看卡讲的是什么。`sb advise` 让模型判：
+`sb status` 在 `pages.over_line` 里列出过线的页（最严重的在前，带 `sb regroup` 命令），在 `pages.retire` 里列出空的分节、支柱组和支柱。`sb regroup` 走“成批判、原子落地”的闭环，从最便宜的动作起：
 
 ```bash
-sb advise --pillar <pillar> [--domain <domain>] --executor api
+sb regroup --scan                                              # pages past a line
+sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
+sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
-程序先冻结证据：领域的问题和各支柱，这个支柱的 `why`，它的卡按提议分成的组（标题与本质一句），以及每组的关系有多少留在组内、连到别的组、别的支柱、别的领域。`sb explain` 的写作者回答 `keep`（不拆）、`split_pillars`（把这些组归进同领域的几个新支柱，各有名字和它回答什么）或 `new_domain`（一部分组拆成新领域，附它的问题），并引用证据说明理由；程序核答案（每组只进一个支柱，名字不和别的支柱、领域重），`sb explain` 的复核者对着证据判。不拆任何东西：建议存在这个 job 里，`sb status` 在这个支柱的 `topics.oversize` 一项里显示它（`advice`），直到这个支柱的卡或关系变了；没问过时那一项给出命令（`advise`）。库往宽长（支柱拆成支柱、一部分拆成新领域），始终三层。
+**在 `--executor host` 下**（插件的缺省模式），`sb regroup` 像别的作业一样把方案和复核交给宿主的子代理：每个运行用
+`sb job submit` 交回答案，再跑 `sb regroup --job <id> [--apply]`。这条路能做 `section`（分节装得下的支柱页、领域的地图页）
+和 `keep`。拆柱（`split_pillars`）和拆新领域要在同一次运行里过组名气味检，交接答不了：所以分节装不下的页（多于 400 项），
+运行在写方案之前就被拒；在 host 下用 `--plan` 给的拆柱方案、用 `--job` 续跑的拆柱作业，也照同样的话拒。这样的页，
+在配置文件（`$SECONDBRAIN_CONFIG`，没设时 `~/.config/secondbrain/config.toml`）里设 `[executor.reviewer]`，
+用和 `[executor.producer]` 不同家族的模型，再用 `--executor api` 跑；`[explain.reviewer]`、`[export.reviewer]`
+设了的话，`sb regroup` 先用它们（[configuration.zh-CN.md](configuration.zh-CN.md#regroup)）。
 
-### 照建议拆：`sb repillar`
+程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节；分过节的页上，不在任何节里的卡列成一个叫“（未分节）”的节，拆柱时也能整节点它），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 × 0.8 = 480 项（真实的分节不会个个满），且不超过 400 项的安全线：过了安全线，分得再好也会被切开；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 10 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
 
-`sb repillar` 把卡改放到同一领域的另一个支柱下。它照复核过的 `split_pillars` 建议拆，也可以挪用户点名的卡：
+### 手动挪卡：`sb repillar`
+
+`sb repillar` 把卡改放到同一领域的另一个支柱下，支持 `--ids` 点名或 `--plan` JSON 计划：
 
 ```sh
-sb repillar --advice <job>                                   # plan: the advice's groups into its new pillars
-sb repillar --advice <job> --apply                           # one recoverable transaction
 sb repillar --ids <id> <id> --to <pillar> [--why "<text>"]   # by hand; a new pillar needs --why
 sb repillar --plan <file.json>                               # {"pillars": [{"name", "why", "ids"}]}
+sb repillar --plan <file.json> --apply                       # one recoverable transaction
 sb recover <job> --rollback                                  # every byte back
 ```
 
-只有复核接受了的建议才照做，而且这个支柱的卡和关系要和建议判时一样；不一样就给出重新问的 `sb advise` 命令。没有分进任何组的卡（`scattered`）留在原处（`kept_in_place`）。这个命令不判内容，不问模型。一次事务只改：每张挪动的卡的 `pillar` 一行（原来有 `topic` 一行的连它一起；其余字节不动，计划逐行核对），登记表里同样的字段，分类文件，地图页，`HOME.md`，以及已有的当天复习页。新支柱直接放卡，排在卡原来所在支柱的位置，后面的支柱各往后挪一号。挪完没有卡的支柱连同它的页一起去掉；原来就没有卡的支柱不动。程序不写的页面里还提到要删或要改号的页时，什么都不写，结果里列出这些文件。`sb relocate` 把卡挪到别的领域；`sb domcreate` 建新领域，并在同一事务里去掉它挪空的支柱。
+过线支柱的自动重分配请直接用 `sb regroup --apply`。没有分进任何组的卡（`scattered`）留在原处（`kept_in_place`）。这个命令不判内容，不问模型。一次事务只改：每张挪动的卡的 `pillar` 一行（原来有 `topic` 一行的连它一起；其余字节不动，计划逐行核对），登记表里同样的字段，分类文件，地图页，`HOME.md`，以及已有的当天复习页。新支柱直接放卡，排在卡原来所在支柱的位置，后面的支柱各往后挪一号。挪完没有卡的支柱连同它的页一起去掉；原来就没有卡的支柱不动。程序不写的页面里还提到要删或要改号的页时，什么都不写，结果里列出这些文件。`sb relocate` 把卡挪到别的领域；`sb domcreate` 建新领域，并在同一事务里去掉它挪空的支柱。
 
 ## 支柱之间的图
 

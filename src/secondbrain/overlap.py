@@ -90,25 +90,20 @@ class KnownIds(frozenset):
         return self
 
 
-#: What becomes of an accepted card, by the comparison and its level, when the two domains are the same: against
-#: the vault ``decide`` sends the card to the merge check's decision set, ``patch`` to the patch set of its existing
-#: card, ``drop`` removes it (not written; listed under ``duplicates``). Against the source: ``write``,
-#: ``merge_carry`` (its carried propositions and review cards go to the card in ``with``), ``merge`` (nothing carried).
-#: A card judged ``same`` or ``extends`` as a card of *another* domain is never merged: :func:`bridges.settle` gives
-#: the rule's answer -- ``same`` becomes a pointer (no second card; the pillar page of this card's domain points at
-#: the one card that holds the description), ``extends`` a narrow card of its own joined by a bridge. The program
-#: records the fate of a card that goes into another (``outcome.program``), which may be ``write``, ``drop`` or
-#: ``pending`` (it waits for the owner: a dispute not settled, a judgement again that kept failing the checks, a
-#: split card not done).
+#: What becomes of an accepted card, by the comparison and its level: against the vault ``decide`` sends the card
+#: to the merge check's decision set, ``patch`` to the patch set of its existing card (including cross-domain
+#: ``extends`` under Scheme 2, which merges into the canonical card in ``home`` and leaves a pointer in the other
+#: domain), ``drop`` removes it (same-domain ``same`` -> dropped; cross-domain ``same`` -> pointer via
+#: :func:`bridges.settle`). Against the source: ``write``, ``merge_carry`` (its carried propositions go to the card
+#: in ``with`` and its review cards append wholesale), ``merge`` (nothing carried).
 OUTCOMES = {
     ('existing', 'distinct'): 'decide', ('existing', 'extends'): 'patch', ('existing', 'same'): 'drop',
     ('source', 'distinct'): 'write', ('source', 'extends'): 'merge_carry', ('source', 'same'): 'merge',
 }
 
-#: What a card judged against the vault becomes: the level's own outcome, but a card of another domain is written
-#: next to its card (:func:`bridges.settle`), and a ``same`` in another domain is not written at all (a pointer to
-#: the one card that holds the description).
-_FROM_HOW = {'distinct': 'decide', 'merge': 'patch', 'apart': 'patch', 'point': 'drop', 'drop': 'drop'}
+#: What a card judged against the vault becomes: cross-domain ``extends`` (``merge_pointer``) routes to ``patch``
+#: and cross-domain ``same`` (``point``) writes no second card (pointer only).
+_FROM_HOW = {'distinct': 'decide', 'merge': 'patch', 'merge_pointer': 'patch', 'point': 'drop', 'drop': 'drop'}
 
 
 def _first(level: str, with_: list, slug: str, domain_of) -> str:

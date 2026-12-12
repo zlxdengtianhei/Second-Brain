@@ -82,12 +82,18 @@ class VaultLayout:
 
     @property
     def pointers(self) -> str:
-        """The pointers a domain's pillar page carries to a canonical card, and the bridges between two cards.
-
-        See :mod:`secondbrain.pointers`: one concept in two domains has one description, in the domain that had it
-        first; the other domain points at it.
-        """
+        """Cross-domain pointers referencing canonical cards by stable card id (:mod:`secondbrain.pointers`)."""
         return f'{self.data}/secondbrain/pointers.jsonl'
+
+    @property
+    def placement_log(self) -> str:
+        """Append-only log of card and pointer relocations (:mod:`secondbrain.placement`)."""
+        return f'{self.data}/secondbrain/placement_log.jsonl'
+
+    @property
+    def merge_ledger(self) -> str:
+        """Append-only merge and split ledger (:mod:`secondbrain.merge`)."""
+        return f'{self.data}/secondbrain/merge_ledger.jsonl'
 
     @property
     def review_events(self) -> str:

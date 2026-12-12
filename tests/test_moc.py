@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 from secondbrain.vault import Card, Snapshot
-from secondbrain import labels, moc
+from secondbrain import labels, moc, pagelines
 
 
 # --------------------------------------------------------------------------
@@ -303,13 +303,11 @@ def test_1781_card_pileup_no_card_lost_and_pagination():
         cid = "c%d" % (classified + 1 + i)
         assert ("10_Knowledge/big/" + cid + ".md") not in root, "root must not list unclassified cards"
 
-    # Page budgets on every page.
-    for path, pg in zip(
-            [p["path"] for p in big["pages"]],
-            big["pages"]):
-        assert pg["cards"] <= 120, path
-        assert pg["max_topic_len"] <= 25, path
-        assert pg["visual_lines"] <= 300, path
+    # A pillar page is one page, however long, up to the safety line: its topics are its headings.
+    pillar_pages = [pg for pg in big["pages"] if pg["kind"] == "pillar"]
+    assert [(pg["items"], pg["headings"], pg["parts"]) for pg in pillar_pages] == [(281, 2, 1)]
+    for pg in big["pages"]:
+        assert pg["items"] <= pagelines.SAFETY_ITEMS, pg["path"]
 
     # Every generated page is reachable from its own root's 分页索引.
     for mname, mm in proj.metrics["mocs"].items():
@@ -317,9 +315,58 @@ def test_1781_card_pileup_no_card_lost_and_pagination():
         for pg in mm["pages"]:
             assert pg["path"] in root_text, "page %s missing from %s root index" % (pg["path"], mname)
 
-    # Unclassified cards spread over several residual pages (page cap honoured).
-    residual_pages = [pg for pg in big["pages"] if pg["label"].startswith(labels.moc()["residual"])]
-    assert len(residual_pages) >= (N - classified + 119) // 120
+    # Unclassified cards past the safety line are cut into parts, each part linked from the root's residual line.
+    residual_pages = [pg for pg in big["pages"] if pg["kind"] == "residual"]
+    assert len(residual_pages) == -(-(N - classified) // pagelines.SAFETY_ITEMS)
+    residual_line = next(line for line in root.splitlines() if line.startswith("- [[") and residual_pages[0]["path"] in line)
+    assert all(pg["path"] in residual_line for pg in residual_pages)
+
+
+def test_no_page_is_cut_by_position_below_the_safety_line_and_past_it_the_cut_is_reported():
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    n = pagelines.SAFETY_ITEMS + 1
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, n + 1)}
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == pillar]
+    assert [(pg.items, pg.part, pg.parts) for pg in pages] == [(pagelines.SAFETY_ITEMS, 1, 2), (1, 2, 2)]
+    assert all(pg.path in proj.files for pg in pages)
+    [issue] = [i for i in proj.issues if i["code"] == "page_over_safety_line"]
+    assert (issue["pillar"], issue["items"], issue["parts"]) == (pillar, n, 2)
+    smaller = {cid: c for cid, c in cards.items() if cid != "c%d" % n}
+    proj = moc.build_mocs(snapshot(smaller, {REAL_FRAG["title"]: REAL_FRAG}, cat), pointers=[])
+    assert not [i for i in proj.issues if i["code"] == "page_over_safety_line"]
+    assert [pg.parts for pg in moc.page_plan(snapshot(smaller, {REAL_FRAG["title"]: REAL_FRAG}, cat), pointers=[])
+            if pg.pillar == pillar] == [1]
+
+
+def test_sections_head_a_pillar_page_in_learning_order_and_stale_ids_are_reported():
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n", "groups": [{"name": "核心组", "why": "先学", "order": 1}],
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"], "group": "核心组",
+                                  "sections": [{"name": "分节一", "cards": ["c3", "c1", "c9"]},
+                                               {"name": "分节二", "cards": ["c2", "c1"]}]},
+                                 {"name": "支柱Q", "order": 2, "why": "w", "topics": ["支柱Q"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 5)}
+    cards["c3"].fm["relations"] = [{"type": "depends_on", "target": "c1"}]  # c1 is learned before c3
+    cards["c5"] = make_card(5, "flat", "支柱Q", "支柱Q")
+    proj = moc.build_mocs(snapshot(cards, tax, cat), pointers=[])
+    text = page_texts(proj)
+    page = text["20_MOCs/平铺图/01支柱P--01.md"]
+    heads = [line for line in page.splitlines() if line.startswith("## ") and line != labels.moc()["navigation"]]
+    assert heads == ["## 分节一", "## 分节二", "## " + labels.moc()["unsectioned"]]
+    one = page.split("## 分节一", 1)[1].split("## 分节二", 1)[0]
+    assert one.index("c1.md") < one.index("c3.md")  # learning order inside a section, not list order
+    assert "c1.md" not in page.split("## 分节二", 1)[1].split("## " + labels.moc()["unsectioned"], 1)[0]
+    codes = {(i["code"], i.get("card")) for i in proj.issues}
+    assert ("section_stale_id", "c9") in codes and ("section_duplicate_id", "c1") in codes
+    root = text["20_MOCs/平铺图.md"]
+    assert "### 核心组" in root and "### " + labels.moc()["ungrouped"] in root
+    assert root.index("01·支柱P") < root.index("### " + labels.moc()["ungrouped"]) < root.index("02·支柱Q")
+    [p_page] = [p for p in moc.page_plan(snapshot(cards, tax, cat), pointers=[]) if p.pillar == "支柱P"]
+    assert (p_page.items, p_page.headings, p_page.largest_group) == (4, 3, 2)
 
 
 def test_stable_output_across_runs():
@@ -386,3 +433,138 @@ def test_affected_domains_unknown_reports_issue():
     proj = moc.build_mocs(snap, affected_domains={"不存在的域"})
     codes = [i["code"] for i in proj.issues]
     assert "domain_not_in_catalog" in codes
+
+
+# --------------------------------------------------------------------------
+# P0: a map build reads the vault-wide overlap facts once, not once per card
+# --------------------------------------------------------------------------
+def test_a_map_build_gathers_the_overlap_index_once(monkeypatch):
+    from secondbrain import membership
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, 400)}
+    cards["c2"].fm["relations"] = [{"type": "same_concept_as", "target": "c1"}]
+    cards["c3"].fm["split_from"] = "c1"
+    calls = []
+    real = membership.overlap_index
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(membership, "overlap_index", counted)
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    assert len(calls) == 1
+    # the incoming edges still reach the notice of the card they point at (and nothing else gets one)
+    noted = {cid for cid in cards
+             if membership.overlap_notice(cards[cid], snap, [], language="zh") is not None}
+    assert noted == {"c1", "c2", "c3"}
+    text = "".join(page_texts(proj).values())
+    assert "same_concept_as" in text and "split_from" in text
+
+
+def test_review_card_metas_gather_the_overlap_index_once(monkeypatch):
+    """`sb status` and the review queue read every card's overlap notice: one index, not one per card (the
+    retest vault of 8,738 cards took minutes when each card rebuilt it)."""
+    from secondbrain import membership, reviews
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, 60)}
+    cards["c2"].fm["relations"] = [{"type": "same_concept_as", "target": "c1"}]
+    calls = []
+    real = membership.overlap_index
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(membership, "overlap_index", counted)
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    metas = reviews.card_metas(snap, pointer_rows=[], ledger_rows=[])
+    assert len(calls) == 1
+    noted = {m.id for m in metas if m.overlap_notice}
+    assert noted == {"c1", "c2"}
+
+
+def test_two_pillars_of_one_map_past_the_safety_line_are_two_issues(monkeypatch):
+    """Judge, item 1: issues were told apart only by (code, map, card ids), so a second pillar past the safety line
+    (and a second unknown pillar group) of the same map was dropped. Each pillar is its own finding."""
+    monkeypatch.setattr(moc, "SAFETY_ITEMS", 5)
+    monkeypatch.setattr(pagelines, "SAFETY_ITEMS", 5)
+    cat = catalog({"attention": "Example Attention Map"})
+    frag = {**REAL_FRAG, "pillars": [{**p, "group": "没有这个组%d" % i} for i, p in enumerate(REAL_FRAG["pillars"])]}
+    cards = {}
+    for i in range(1, 15):
+        pillar = REAL_PILLARS[i % 2]
+        cards["c%d" % i] = make_card(i, "attention", pillar, REAL_TOPICS[pillar][0])
+    snap = snapshot(cards, {REAL_FRAG["title"]: frag}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    over = sorted(i["pillar"] for i in proj.issues if i["code"] == "page_over_safety_line")
+    assert over == sorted(REAL_PILLARS)
+    unknown = sorted(i["pillar"] for i in proj.issues if i["code"] == "pillar_group_unknown")
+    assert unknown == sorted(REAL_PILLARS)
+
+
+def test_a_pointer_of_a_shared_map_listed_in_a_section_is_shown_as_a_pointer():
+    """Judge, not blocking: on a map two domains share, a card of domain A mounted as a pointer under domain B's
+    pillar and listed in that pillar's section was rendered as its canonical card line (the map's cards include
+    domain A's)."""
+    from secondbrain import pointers as pointer_store
+    cat = catalog({"attention": "Example Attention Map", "llm": "Example Attention Map"})
+    home, other = REAL_PILLARS[0], REAL_PILLARS[1]
+    frag = {**REAL_FRAG, "pillars": [
+        {**REAL_FRAG["pillars"][0]},
+        {**REAL_FRAG["pillars"][1], "sections": [{"name": "借来的节", "cards": ["c1", "c2"]}]}]}
+    for p in frag["pillars"]:
+        p.pop("topics", None)
+    cards = {"c1": make_card(1, "attention", home), "c2": make_card(2, "llm", other)}
+    row = pointer_store.make_row("llm", other, "c1", at="2026-12-04T12:00:00Z", job_id="seed")
+    snap = snapshot(cards, {REAL_FRAG["title"]: frag}, cat)
+    proj = moc.build_mocs(snap, pointers=[row])
+    page = next(t for t in page_texts(proj).values() if t.split("\n# ", 1)[-1].startswith(
+        "%s · %s" % (REAL_FRAG["title"], other)))
+    line = next(l for l in page.splitlines() if "c1.md" in l)
+    marker = labels.moc()["pointer_line"].split("%s")[1]  # the words between the link and the domain
+    assert marker in line, line
+
+
+def test_a_page_past_the_safety_line_is_cut_between_sections_and_each_part_is_named_by_its_sections(monkeypatch):
+    """D-11 ②: past the safety line a sectioned page is cut at section boundaries (a section never spans two parts),
+    each part's title and its link on the map page name the sections it holds, not p1/p2; a section that alone holds
+    more than the line is cut inside and reported."""
+    monkeypatch.setattr(moc, "SAFETY_ITEMS", 10)
+    cat = catalog({"flat": "平铺图"})
+    ids = ["c%d" % i for i in range(1, 15)]
+    sections = [{"name": "甲节", "cards": ids[0:4]}, {"name": "乙节", "cards": ids[4:8]},
+                {"name": "丙节", "cards": ids[8:12]}]  # and c13, c14 in no section
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"], "sections": sections}]}}
+    cards = {cid: make_card(i, "flat", "支柱P", "支柱P") for i, cid in enumerate(ids, 1)}
+    snap = snapshot(cards, tax, cat)
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == "支柱P"]
+    held = [[g.name for g in p.groups if g.items] for p in pages]
+    assert held == [["甲节", "乙节"], ["丙节", None]]  # 4 + 4 fit in 10; 丙节 (4) would make 12: a new part
+    assert not any(g.continued for p in pages for g in p.groups)
+    unsectioned = labels.moc()["unsectioned"]
+    assert [p.part_label for p in pages] == [labels.moc()["part_range"] % ("甲节", "乙节"),
+                                             labels.moc()["part_range"] % ("丙节", unsectioned)]
+    proj = moc.build_mocs(snap, pointers=[])
+    text = page_texts(proj)
+    assert text["20_MOCs/平铺图/01支柱P--02.md"].splitlines()[3] == "# 平铺图 · 支柱P · " + pages[1].part_label
+    root = text["20_MOCs/平铺图.md"]
+    assert "[[20_MOCs/平铺图/01支柱P--01.md|%s]]" % pages[0].part_label in root
+    assert "[[20_MOCs/平铺图/01支柱P--02.md|%s]]" % pages[1].part_label in root
+    assert "|p1]]" not in root and "|p2]]" not in root
+    assert not [i for i in proj.issues if i["code"] == "section_over_safety_line"]
+
+    # a section alone past the line: cut inside, the later piece marked continued, and reported
+    big = [{"name": "大节", "cards": ids[0:12]}]
+    tax["平铺图"]["pillars"][0]["sections"] = big
+    snap = snapshot(cards, tax, cat)
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == "支柱P"]
+    assert [[(g.name, len(g.items), g.continued) for g in p.groups if g.items] for p in pages] == [
+        [("大节", 10, False)], [("大节", 2, True), (None, 2, False)]]
+    proj = moc.build_mocs(snap, pointers=[])
+    [issue] = [i for i in proj.issues if i["code"] == "section_over_safety_line"]
+    assert (issue["pillar"], issue["section"]) == ("支柱P", "大节")

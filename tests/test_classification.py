@@ -167,7 +167,7 @@ def test_stale_projection_cannot_overwrite_another_completed_batch(tmp_path, mon
             c.apply(root, 'other')
         return real(snapshot, today, **kwargs)
     monkeypatch.setattr(projections, 'entry_projection', interleave)
-    with pytest.raises(Conflict, match='changed after it was|changed while it was read'):
+    with pytest.raises(Conflict, match='changed after (?:it was|the plan was prepared)|changed while it was read'):
         c.apply(root, 'first')
     assert b'pillar: null' in path.read_bytes()
     assert b'pillar: null' not in other.read_bytes()
@@ -182,3 +182,35 @@ def test_classification_writes_home_for_the_review_day(tmp_path, monkeypatch, mo
     submit_reviewed(root, 'classify', {'items': [row]}, review)
     assert c.apply(root, 'classify')['classified_count'] == 1
     assert f'Counted on {review_day}:' in (root / 'HOME.md').read_text(encoding='utf-8')
+
+
+def test_repair_invalid_syncs_registry_via_placement_no_i2_drift(tmp_path):
+    from secondbrain import placement
+    from secondbrain.vault import read_snapshot
+    root, path, row, review = ready(tmp_path, classified=True)
+    before = path.read_bytes()
+    # Corrupt both card frontmatter AND notes_registry.json with an obsolete topic
+    path.write_bytes(before.replace(('topic: ' + TOPIC).encode(), b'topic: obsolete'))
+    reg_path = root / '_data/notes_registry.json'
+    reg_data = json.loads(reg_path.read_text(encoding='utf-8'))
+    reg_data['notes'][0]['pillar'] = PILLAR
+    reg_data['notes'][0]['topic'] = 'obsolete'
+    reg_path.write_text(json.dumps(reg_data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    c.prepare(root, job_id='repair-i2', repair_invalid=True)
+    row['input_sha256'] = jobs.read_input(root, 'repair-i2')['cards'][0]['sha256']
+    submit_reviewed(root, 'repair-i2', {'items': [row]}, review)
+    result = c.apply(root, 'repair-i2')
+    assert result['classified_count'] == 1
+    assert path.read_bytes() == before
+
+    # notes_registry.json must be synced with zero I2 drift and placement_log recorded
+    reg_after = json.loads(reg_path.read_text(encoding='utf-8'))
+    entry = next(n for n in reg_after['notes'] if n['id'] == EXISTING)
+    assert entry['pillar'] == PILLAR
+    assert entry['topic'] == TOPIC
+    assert placement.verify_invariants(read_snapshot(root)) == []
+    log_path = root / '_data/secondbrain/placement_log.jsonl'
+    assert log_path.exists()
+    log_rows = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    assert any(r.get('job_id') == 'repair-i2' and r.get('moves') for r in log_rows)

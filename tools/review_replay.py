@@ -33,12 +33,11 @@ from pathlib import Path
 
 from secondbrain import review_notes, schemas
 from secondbrain.executors.base import render_task_text
-from secondbrain.pipelines import cardlint, ingest, source_check, split
+from secondbrain.pipelines import cardlint, ingest, source_check
 
 #: Each kind of task: the heading its instructions start with, and its schema.
 KINDS = {
     'review': ('## Task: independently review proposed cards for this chunk', schemas.REVIEW_CARDS),
-    'split': ('## Task: independently review a narrower card', split.REVIEW_SCHEMA),
     'merge': ('## Task: merge cards of this source', source_check.SCHEMA),
 }
 #: The parts a chunk's review may have after its prompt, each known by its heading.
@@ -50,7 +49,7 @@ def parse(text: str) -> tuple[str, str, dict]:
     """``(kind, job_id, packet)`` of a task text."""
     kind = next((k for k, (heading, _) in KINDS.items() if heading in text), None)
     if kind is None:
-        raise SystemExit('not a review task this tool knows (a chunk review, a split card review, the merge check)')
+        raise SystemExit('not a review task this tool knows (a chunk review, the merge check)')
     job = re.search(r'job `([^`]+)`', text)
     packet = re.search(r'<task_packet>\n(.*)\n</task_packet>', text, re.S)
     if not job or not packet:
@@ -62,8 +61,6 @@ def render(text: str) -> str:
     kind, job_id, packet = parse(text)
     if kind == 'merge':
         instructions = ingest.merge_check_prompt(job_id)
-    elif kind == 'split':
-        instructions = ingest.split_review_prompt(job_id)
     else:
         instructions = ingest.review_prompt(job_id, **{k: heading in text for k, heading in PARTS.items()})
         asked = cardlint.of_cards((packet.get('candidate') or {}).get('cards'))
@@ -77,10 +74,6 @@ def checked(task_text: str, answer) -> tuple[str, dict]:
     kind, _, packet = parse(task_text)
     if kind == 'merge':
         return kind, source_check.validate_answer(packet, copy.deepcopy(answer))
-    if kind == 'split':
-        card = packet.get('card') or {}
-        existing = (packet.get('existing_card') or {}).get('propositions') or []
-        return kind, split.validate_review(copy.deepcopy(answer), card=card, existing=len(existing))
     candidate = packet.get('candidate') or {}
     domains = [d.get('slug') for d in packet.get('domains') or [] if isinstance(d, dict)]
     asked = packet.get('program_questions') or {}  # what this packet asked; an older one asked nothing

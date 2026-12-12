@@ -1,5 +1,6 @@
 """Three levels (domain, pillar, card): a pillar without topics files its cards directly; `sb flatten` moves a map
-there; the map shows how its pillars connect; a pillar is looked at again from 50 cards."""
+there and keeps its topics as the pillars' sections; the map shows how its pillars connect; a pillar page without
+sections is looked at again past 25 items."""
 import json
 import shutil
 from pathlib import Path
@@ -64,6 +65,9 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
     assert applied['status'] == 'applied'
     tax = yaml.safe_load((vault / tax_rel).read_text(encoding='utf-8'))
     assert all('topics' not in p for p in tax['pillars'])
+    old_tax = yaml.safe_load(before[vault / tax_rel].decode('utf-8'))
+    for old_p, new_p in zip(old_tax['pillars'], tax['pillars']):  # each topic is now a section, by card id
+        assert [s['name'] for s in new_p['sections']] == list(dict.fromkeys(old_p['topics']))
     learning = [p for p in (vault / '10_Knowledge' / 'learning').glob('*.md')]
     assert learning and all('topic' not in frontmatter(p) for p in learning)
     for p in learning:  # only the topic line went: the body and every other field stay
@@ -71,6 +75,8 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
         new_fm, new_body = parse_note(p.read_bytes())
         assert new_body == old_body and {k: v for k, v in old_fm.items() if k != 'topic'} == new_fm
         assert applied['topics_before'][new_fm['id']] == old_fm['topic']
+        pillar = next(x for x in tax['pillars'] if x['name'] == new_fm['pillar'])
+        assert [s['name'] for s in pillar['sections'] if new_fm['id'] in s['cards']] == [old_fm['topic']]
     other = vault / '10_Knowledge' / 'statistics'
     assert all(p.read_bytes() == before[p] for p in other.glob('*.md'))  # another map is not touched
     registry = json.loads((vault / '_data' / 'notes_registry.json').read_text(encoding='utf-8'))
@@ -83,7 +89,7 @@ def test_flatten_plans_then_writes_three_levels_and_rolls_back(vault, capsys):
     snapshot = read_snapshot(vault)
     assert all(c.fm['topic'] == c.fm['pillar'] for c in snapshot.cards.values() if c.domain == 'learning')
     page = (vault / '20_MOCs' / 'How We Learn' / '02Studystrategies--01.md').read_text(encoding='utf-8')
-    assert '\n## Spacing' not in page and '[[10_Knowledge/learning/' in page  # cards stand under the pillar
+    assert '\n## Spacing' in page and '[[10_Knowledge/learning/' in page  # the topic heading is now a section
 
     run(capsys, vault, 'recover', applied['job_id'], '--rollback')
     assert {p: p.read_bytes() for p in vault.rglob('*') if p.is_file() and p in before} == before
@@ -110,7 +116,8 @@ def test_the_root_page_shows_how_pillars_connect_across_maps(vault, capsys):
     assert 'Connected pillars: ' in page
 
 
-def test_a_flat_pillar_is_looked_at_again_from_50_cards_not_at_40(vault):
+def test_a_flat_pillar_page_without_sections_is_looked_at_again_past_25_items(vault):
+    from secondbrain import pagelines
     snapshot = read_snapshot(vault)
     pillar = next(iter(snapshot.taxonomies['How We Learn']['pillars']))['name']
     cards = [c for c in snapshot.cards.values() if c.domain == 'learning']
@@ -125,10 +132,12 @@ def test_a_flat_pillar_is_looked_at_again_from_50_cards_not_at_40(vault):
             fm = {**base.fm, 'id': f'kc_x{i}', 'pillar': pillar, 'topic': pillar, 'relations': []}
             many[f'kc_x{i}'] = replace(base, id=f'kc_x{i}', fm=fm)
         return replace(snapshot, cards=many, taxonomies={**snapshot.taxonomies, 'How We Learn': flat_tax})
-    assert topics.hints(with_cards(49))['oversize'] == []
-    big = topics.hints(with_cards(50))['oversize']
-    assert [(h['pillar'], h['level'], h['cards'], h['limit']) for h in big] == [(pillar, 'pillar', 50, 50)]
-    assert 'groups' in big[0]['proposal'] or 'unavailable' in big[0]['proposal']
+    assert pagelines.hints(with_cards(pagelines.UNGROUPED_ITEMS))['over_line'] == []
+    big = pagelines.hints(with_cards(pagelines.UNGROUPED_ITEMS + 1))['over_line']
+    assert [(h['pillar'], h['kind'], h['items'], [x['line'] for x in h['lines']]) for h in big] == [
+        (pillar, 'pillar', pagelines.UNGROUPED_ITEMS + 1, ['ungrouped_items'])]
+    proposal = topics.split_proposal(with_cards(30), 'learning', pillar)
+    assert 'groups' in proposal or 'unavailable' in proposal
 
 
 def test_ingest_refuses_a_new_topic_under_a_pillar_without_topics(tmp_path):
@@ -161,3 +170,33 @@ def test_the_map_pages_reach_every_label_of_how_pillars_connect(vault, capsys, l
         for part in [p for p in __import__('re').split(r'%[sd]', value) if p.strip()]:
             assert part in text, (key, part)
     assert graph.counts
+
+
+def test_after_flatten_ingest_writes_a_new_card_without_a_topic_and_the_map_reaches_it(tmp_path, monkeypatch, capsys):
+    """D-10 (3): after `sb flatten` (pillars without topics; their old topics are sections), a card ingested into a
+    pillar stores its domain and pillar and no `topic:`, and its pillar page lists it (in the unsectioned part)."""
+    import copy as copy_module
+    from secondbrain.pipelines import ingest
+    from tests import ingest_helpers as h
+    from tests.test_ingest import executors
+    monkeypatch.setenv('SECONDBRAIN_STATE_DIR', str(tmp_path / 'state'))
+    root = h.build_ingest_vault(tmp_path / 'vault')
+    run(capsys, root, 'refresh', '--apply')
+    run(capsys, root, 'flatten', '--domain', h.DOMAIN, '--apply')
+    pillars = {p['name']: p for p in read_snapshot(root).taxonomies[h.CATALOG['domains'][h.DOMAIN]['moc']]['pillars']}
+    assert levels.is_flat(pillars[h.PILLAR])
+    card = {**copy_module.deepcopy(h.CARDS['lantern-queue']), 'topic': h.PILLAR}
+    candidate = {'cards': [card], 'new_topics': [], 'coverage': h.coverage(['lantern-queue'])}
+    review = {'cards': [{'slug': 'lantern-queue', 'decision': 'accept', 'reason': 'faithful and atomic',
+                         'overlap': 'distinct'}],
+              'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'every paragraph is handled'}}
+    producer, reviewer, _seen = executors([candidate], [review])
+    prepared = ingest.prepare(root, root / '00_Inbox' / h.SOURCE_NAME)
+    result = ingest.advance(root, prepared['job_id'], producer=producer, reviewer=reviewer)
+    assert result['status'] == 'applied', result
+    [made] = result['produced']
+    fm = frontmatter(root / made['path'])
+    assert fm['pillar'] == h.PILLAR and 'topic' not in fm
+    pages = [p.read_text(encoding='utf-8') for p in (root / '20_MOCs').rglob('*.md')]
+    assert any(made['path'] in t and ('# %s · %s' % (h.CATALOG['domains'][h.DOMAIN]['moc'], h.PILLAR)) in t
+               for t in pages)

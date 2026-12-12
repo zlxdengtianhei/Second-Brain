@@ -78,10 +78,9 @@ def parser():
                              'preview unless --apply')
     flatten.add_argument('--domain', required=True); flatten.add_argument('--apply', action='store_true')
     flatten.add_argument('--job')
-    repillar = sub.add_parser('repillar', help='File cards under another pillar of their domain (split a large '
-                              'pillar as `sb advise` advised, or move cards by hand); preview unless --apply')
+    repillar = sub.add_parser('repillar', help='File cards under another pillar of their domain '
+                              '(move cards by hand or apply a JSON plan); preview unless --apply')
     which = repillar.add_mutually_exclusive_group(required=True)
-    which.add_argument('--advice', metavar='JOB', help='An advice job (sb advise) whose reviewed decision is split_pillars')
     which.add_argument('--ids', nargs='+', help='Card ids to move (with --to)')
     which.add_argument('--plan', type=Path, help='A JSON file {"pillars": [{"name", "why", "ids"}]}')
     repillar.add_argument('--to', help='The pillar the --ids cards go to (a new one needs --why)')
@@ -140,6 +139,7 @@ def parser():
     rqueue.add_argument('--section', help='Review section heading (default from [cards] language)')
     rlog = review_sub.add_parser('log', help='Append one agent review of a card')
     rlog.add_argument('--card', required=True)
+    rlog.add_argument('--domain', help='Domain context for this review (defaults to card home domain)')
     rlog.add_argument('--rating', type=int, choices=[1, 2, 3, 4], help='1 again, 2 hard, 3 good, 4 easy')
     rlog.add_argument('--item', action='append', default=[],
                       help='Per question: "<question text or h:id>=<1-4>[:hit|partial|miss]" (repeatable)')
@@ -166,13 +166,46 @@ def parser():
     explain.add_argument('--job', help='Continue this explain job (after host sub-agents submitted)')
     explain.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
     explain.add_argument('--prepare-only', action='store_true', help='Freeze the tree; no model call')
-    advise = sub.add_parser('advise', help="A model's advice whether one large pillar splits (into pillars, a new "
-                            'domain, or not); kept for sb status, nothing is split')
-    advise.add_argument('--pillar', required=True, help='The pillar')
-    advise.add_argument('--domain', help='Its domain (when the pillar name is in several)')
-    advise.add_argument('--job', help='Continue this advice job (after host sub-agents submitted)')
-    advise.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
-    advise.add_argument('--prepare-only', action='store_true', help='Freeze the evidence; no model call')
+    regroup = sub.add_parser('regroup', help='Closed-loop regrouping of a map page past its lines: section it, or '
+                             'split the pillar / carve a new domain when sections cannot hold it (after the name '
+                             'smell check), or keep; batch-plan with a model or --plan, apply atomically via placement')
+    regroup.add_argument('--pillar', help='The pillar whose page to regroup (omit to pick the worst page past a line)')
+    regroup.add_argument('--domain', help='Its domain (when the pillar name is in several, or to filter --scan)')
+    regroup.add_argument('--map', action='store_true', help="Regroup the domain's map root page (its pillars)")
+    regroup.add_argument('--scan', action='store_true', help='List the map pages past a line, worst first')
+    regroup.add_argument('--retire', action='store_true',
+                         help='Remove empty sections, pillar groups and pillars (no model); preview unless --apply')
+    regroup.add_argument('--plan', type=Path, help='Apply/preview a validated regroup plan JSON directly')
+    regroup.add_argument('--job', help='Continue or apply this regroup job')
+    regroup.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
+    regroup.add_argument('--prepare-only', action='store_true', help='Freeze the batch evidence packet; no model call')
+    regroup.add_argument('--apply', action='store_true', help='Commit the regroup plan via placement.apply')
+    regroup.add_argument('--no-review', action='store_true', help='Skip independent review when running with a model')
+    unmerge_p = sub.add_parser('unmerge', help='Reverse a recorded merge by merge_id; preview unless --apply')
+    unmerge_p.add_argument('merge_id', help='The merge_id recorded in _data/secondbrain/merge_ledger.jsonl')
+    unmerge_p.add_argument('--apply', action='store_true', help='Commit the unmerge atomically and check I1-I7')
+    unmerge_p.add_argument('--force-keep', action='store_true',
+                           help='Keep post-merge edits on conflicted lines instead of aborting (exit 3)')
+    unmerge_p.add_argument('--reason', default='', help='Reason recorded on the unmerged tombstone row')
+    unmerge_p.add_argument('--job', help='Optional explicit job id for the transaction')
+    digest_p = sub.add_parser('digest', help='Batch card digestion: scan oversize/merged cards, split with split_from, or unmerge')
+    digest_p.add_argument('--scan', action='store_true', help='Scan oversize and actively merged cards per pillar')
+    digest_p.add_argument('--domain', help='Filter scan to this domain')
+    digest_p.add_argument('--pillar', help='Filter scan to this pillar')
+    digest_p.add_argument('--threshold', type=int, help='Proposition signal threshold (default 12)')
+    digest_p.add_argument('--split-from', help='Card id to split sibling cards from (with --plan)')
+    digest_p.add_argument('--plan', type=Path, help='JSON plan for --split-from: {"new_cards": [...], "keep_propositions"?: [...]}')
+    digest_p.add_argument('--unmerge', metavar='MERGE_ID', help='Reverse a suspect merge_id via merge.unmerge')
+    digest_p.add_argument('--force-keep', action='store_true', help='Pass --force-keep when using --unmerge')
+    digest_p.add_argument('--reason', default='', help='Reason recorded in ledger')
+    digest_p.add_argument('--apply', action='store_true', help='Commit changes atomically; preview otherwise')
+    digest_p.add_argument('--job', help='Optional explicit job id')
+    rehome_p = sub.add_parser('rehome', help='Batch cross-domain home re-evaluation with evidence cooldown')
+    rehome_p.add_argument('--scan', action='store_true', help='Scan pointers & bilingual candidates for --domains A B')
+    rehome_p.add_argument('--domains', nargs=2, metavar=('DOMAIN_A', 'DOMAIN_B'), help='Domain pair to scan')
+    rehome_p.add_argument('--plan', type=Path, help='JSON plan: [{"card_id", "to_domain", "to_pillar", "evidence", "reason"}]')
+    rehome_p.add_argument('--apply', action='store_true', help='Commit approved moves atomically; preview otherwise')
+    rehome_p.add_argument('--job', help='Optional explicit job id')
     export = sub.add_parser('export', help="Write one map's cards up as an article (Markdown, optional HTML)")
     scope = export.add_mutually_exclusive_group()
     scope.add_argument('--domain', help='The map (MOC) of this domain')
@@ -263,22 +296,47 @@ def _explain(args, root: Path) -> dict:
     return run_job(root, job_id, producer=producer, reviewer=review)
 
 
-def _advise(args, root: Path) -> dict:
-    """`sb advise`: the models of `sb explain` (cheap ones in the examples; [explain], else [export], else
-    [executor]) write and review the advice."""
-    from . import advise
+def _regroup(args, root: Path) -> dict:
+    """`sb regroup`: closed-loop regrouping of a map page via :mod:`secondbrain.regroup` & `placement`."""
+    from . import regroup
     from .executors.factory import build
-    from .runner import run_job
-    job_id = args.job or advise.prepare(root, domain=args.domain, pillar=args.pillar)['job_id']
-    if args.prepare_only:
-        return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
+    from .vault import read_snapshot
+    if args.scan:
+        rows = regroup.scan(read_snapshot(root), domain=args.domain)
+        return {'status': 'scanned', 'over_line': rows, 'count': len(rows)}
+    if args.retire:
+        return regroup.retire(root, domain=args.domain, apply_changes=args.apply)
     settings = config.current()
     writer = settings.explain.writer or settings.export.writer
     reviewer = settings.explain.reviewer or settings.export.reviewer
     if writer or reviewer:
         settings = replace(settings, producer=writer or settings.producer, reviewer=reviewer or settings.reviewer)
-    producer, review = build(settings, args.executor, vault=str(root))
-    return run_job(root, job_id, producer=producer, reviewer=review)
+
+    def models():
+        return build(settings, args.executor, vault=str(root))
+    if args.plan:
+        plan_spec = json.loads(Path(args.plan).read_text(encoding='utf-8'))
+        smell = None
+        if plan_spec.get('decision') in regroup.SMELL_DECISIONS:
+            smell = models()[1]  # the name smell check: the reviewer, another family than the writer
+        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, plan_spec=plan_spec,
+                           smell=smell, apply_changes=args.apply)
+    if args.prepare_only:
+        job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
+                                             map_page=args.map)['job_id']
+        return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
+    if args.job and jobs.load(root, args.job).get('candidate'):
+        smell = None
+        if jobs.artifact(root, jobs.load(root, args.job), 'candidate').get('decision') in regroup.SMELL_DECISIONS:
+            smell = models()[1]
+        return regroup.apply(root, args.job, dry_run=not args.apply, require_review=not args.no_review,
+                             smell_executor=smell)
+    producer, review = models()
+    return regroup.run(
+        root, domain=args.domain, pillar=args.pillar, map_page=args.map, producer=producer,
+        reviewer=None if args.no_review else review, smell=review,
+        apply_changes=args.apply, require_review=not args.no_review,
+    )
 
 
 def _ingest(args, root: Path) -> list:
@@ -392,7 +450,7 @@ def _review(args, root: Path):
     if command == 'log':
         items = [reviews.parse_item(text) for text in args.item]
         return reviews.log(root, args.card, now, rating=args.rating, items=items, grader=args.grader,
-                           device=args.device, fmt=args.log_format)
+                           device=args.device, fmt=args.log_format, domain=args.domain)
     return reviews.import_sr(root, now, device=args.device, fmt=args.log_format, dry_run=args.dry_run)
 
 
@@ -622,8 +680,14 @@ def main(argv=None):
             result = _export(args, root)
         elif cmd == 'explain':
             result = _explain(args, root)
-        elif cmd == 'advise':
-            result = _advise(args, root)
+        elif cmd == 'regroup':
+            result = _regroup(args, root)
+        elif cmd == 'unmerge':
+            result = _unmerge(args, root)
+        elif cmd == 'digest':
+            result = _digest(args, root)
+        elif cmd == 'rehome':
+            result = _rehome(args, root)
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
         return 0
     except ExecutorFailure as exc:
@@ -632,19 +696,75 @@ def main(argv=None):
     except Conflict as exc:
         print(json.dumps({'error': str(exc), 'conflict': True}, ensure_ascii=False), file=sys.stderr)
         return 3
-    except (ValueError, OSError) as exc:
-        print(json.dumps({'error': str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 2
+    except Exception as exc:
+        from .merge import MergeError, UnmergeConflictError, UnmergeDependencyError
+        if isinstance(exc, MergeError):
+            payload = {'error': str(exc), 'code': exc.exit_code}
+            if isinstance(exc, UnmergeConflictError):
+                payload['conflicts'] = exc.conflicts
+            elif isinstance(exc, UnmergeDependencyError):
+                payload['dependencies'] = exc.dependencies
+            print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+            return exc.exit_code
+        if isinstance(exc, (ValueError, OSError)):
+            print(json.dumps({'error': str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 2
+        raise
+
+
+def _unmerge(args, root: Path) -> dict:
+    from dataclasses import asdict
+    from . import merge
+    res = merge.unmerge(
+        root,
+        args.merge_id,
+        apply=args.apply,
+        force_keep=args.force_keep,
+        reason=args.reason,
+        job_id=args.job,
+    )
+    return asdict(res)
+
+
+def _digest(args, root: Path) -> dict:
+    from . import card_digest
+    from .vault import read_snapshot
+    if args.unmerge:
+        return card_digest.apply_unmerge(
+            root, args.unmerge, apply=args.apply, force_keep=args.force_keep, reason=args.reason,
+        )
+    if args.split_from:
+        if not args.plan:
+            raise ValueError('--split-from requires --plan <file.json>')
+        data = json.loads(args.plan.read_text(encoding='utf-8'))
+        new_cards = data.get('new_cards') if isinstance(data, dict) else data
+        keep_props = data.get('keep_propositions') if isinstance(data, dict) else None
+        return card_digest.apply_split(
+            root, args.split_from, new_cards, keep_propositions=keep_props,
+            job_id=args.job, reason=args.reason, apply=args.apply,
+        )
+    return card_digest.scan(
+        read_snapshot(root),
+        threshold=args.threshold if args.threshold is not None else card_digest.PROPOSITION_SIGNAL,
+        domain=args.domain, pillar=args.pillar,
+    )
+
+
+def _rehome(args, root: Path) -> dict:
+    from . import rehome
+    from .vault import read_snapshot
+    if args.plan:
+        data = json.loads(args.plan.read_text(encoding='utf-8'))
+        items = data.get('moves') if isinstance(data, dict) else data
+        return rehome.apply_rehome(root, items, job_id=args.job, apply=args.apply)
+    if not args.domains:
+        raise ValueError('rehome needs --scan --domains A B or --plan <file.json>')
+    return rehome.scan_domain_pair(read_snapshot(root), args.domains[0], args.domains[1])
 
 
 def _repillar(args, root: Path) -> dict:
     from . import repillar
-    from .vault import read_snapshot
-    if args.advice:
-        if args.to or args.why:
-            raise ValueError('--to and --why go with --ids; the advice names its pillars')
-        spec = repillar.spec_from_advice(root, read_snapshot(root), args.advice)
-    elif args.ids:
+    if args.ids:
         spec = repillar.spec_from_ids(args.ids, args.to, args.why, args.domain)
     else:
         if args.to or args.why:

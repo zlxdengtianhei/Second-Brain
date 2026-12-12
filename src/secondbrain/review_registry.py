@@ -48,7 +48,24 @@ DEFAULT_REVIEW_SECTION = "复习卡"
 
 MODES_REVIEW = ("flip", "qa", "agent")
 MODE_IMPORT = "import"
+MODE_MIGRATE = "migrate"
 RATING_NAMES = {1: "again", 2: "hard", 3: "good", 4: "easy"}
+
+
+@dataclass(frozen=True)
+class SchedulePolicy:
+    """Policy governing cross-domain scheduling, sibling burying, and notice emission."""
+
+    cross_domain_bury: bool = True
+    bury_in_single_domain: bool = False
+    include_overlap_notice: bool = True
+    new_per_day: int = DEFAULT_NEW_PER_DAY
+    day_start_hour: int = DAY_START_HOUR
+    mastered_days: float = MASTERED_STABILITY_DAYS
+
+
+#: Public alias for :class:`SchedulePolicy`.
+ReviewPolicy = SchedulePolicy
 
 _DEVICE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")  # use fullmatch: "$" would accept a trailing newline
 _LOG_NAME_RE = re.compile(r"events-.+\.(jsonl|md)")
@@ -76,15 +93,22 @@ class Event:
     device: str
     card: str
     mode: str
-    rating: int | None  # None only for import events
+    rating: int | None  # None for import and migrate events
     raw: Mapping[str, Any]
     source: str = ""
     line: int = 0
     import_seed: Mapping[str, Any] | None = None
+    domain: str | None = None
+    migrate_from: str | None = None
+    migrate_reason: str | None = None
 
     @property
     def is_import(self) -> bool:
         return self.mode == MODE_IMPORT
+
+    @property
+    def is_migrate(self) -> bool:
+        return self.mode == MODE_MIGRATE
 
     @property
     def instant_ms(self) -> int:
@@ -115,6 +139,20 @@ class CardMeta:
     rank: float = 0
     pillar: str = ""
     topic: str = ""
+    domains: tuple[str, ...] = ()
+    overlap_notice: str | None = None
+
+
+def _meta_domains(meta: CardMeta) -> tuple[str, ...]:
+    if meta.domains:
+        return meta.domains
+    return (meta.domain,) if meta.domain else ()
+
+
+def _in_domains(meta: CardMeta, domains: Sequence[str]) -> bool:
+    if not domains:
+        return True
+    return bool(set(_meta_domains(meta)) & set(domains))
 
 
 @dataclass
@@ -154,6 +192,9 @@ class ReplayResult:
     reviews_by_day: dict[int, int] = field(default_factory=dict)
     first_day: dict[str, int] = field(default_factory=dict)  # card -> first review day
     loaded_from: str = "events"  # "events" (full replay) or "cache" (checkpoint + new lines)
+    scoped_states: dict[tuple[str, str], CardState] = field(default_factory=dict)
+    first_day_scoped: dict[tuple[str, str], int] = field(default_factory=dict)
+    reviewed_domains_by_day: dict[tuple[str, int], set[str]] = field(default_factory=dict)
 
 
 class EventError(ValueError):
@@ -361,10 +402,24 @@ def parse_event(obj: Any, source: str = "", line: int = 0) -> Event:
         raise EventError(f"device id is not allowed: {device!r}")
     card = _str_field(obj, "card")
     mode = _str_field(obj, "mode")
+    raw_domain = obj.get("domain")
+    domain: str | None = None
+    if raw_domain is not None:
+        if not isinstance(raw_domain, str) or not raw_domain.strip():
+            raise EventError("domain must be a non-empty string when present")
+        domain = raw_domain.strip()
     seed = None
     rating: int | None = None
+    migrate_from: str | None = None
+    migrate_reason: str | None = None
     if mode == MODE_IMPORT:
         seed = _parse_import(obj.get("import"))
+    elif mode == MODE_MIGRATE:
+        migrate_from = _str_field(obj, "from_card")
+        raw_reason = obj.get("reason")
+        if raw_reason is not None and not isinstance(raw_reason, str):
+            raise EventError("reason must be a string when present")
+        migrate_reason = raw_reason
     else:
         items = obj.get("items")
         item_ratings: list[int] = []
@@ -385,7 +440,8 @@ def parse_event(obj: Any, source: str = "", line: int = 0) -> Event:
         else:
             raise EventError("rating is required when items are absent")
     return Event(ts=ts, device=device, card=card, mode=mode, rating=rating,
-                 raw=obj, source=source, line=line, import_seed=seed)
+                 raw=obj, source=source, line=line, import_seed=seed,
+                 domain=domain, migrate_from=migrate_from, migrate_reason=migrate_reason)
 
 
 def parse_log_text(name: str, text: str, first_line: int = 1) -> tuple[list[Event], list[Issue]]:
@@ -435,16 +491,16 @@ def read_logs(review_dir: Path) -> tuple[list[Event], list[Issue]]:
 
 
 def order_events(events: Iterable[Event]) -> list[Event]:
-    """Remove duplicates (same device, card, instant; first read wins) and sort."""
-    seen: set[tuple[str, str, int]] = set()
+    """Remove duplicates (same device, card, domain, mode, instant; first read wins) and sort."""
+    seen: set[tuple[str, str, str, str, int]] = set()
     unique: list[Event] = []
     for ev in events:
-        key = (ev.device, ev.card, ev.instant_ms)
+        key = (ev.device, ev.card, ev.domain or "", ev.mode, ev.instant_ms)
         if key in seen:
             continue
         seen.add(key)
         unique.append(ev)
-    return sorted(unique, key=lambda e: (e.instant_ms, e.device, e.card, e.source, e.line))
+    return sorted(unique, key=lambda e: (e.instant_ms, e.device, e.card, e.domain or "", e.source, e.line))
 
 
 # --------------------------------------------------------------------------
@@ -625,13 +681,68 @@ def _seed_time(value: str, tz: Any, day_start_hour: int) -> datetime:
 def _apply_ordered(result: ReplayResult, ordered: Iterable[Event], day_start_hour: int) -> None:
     rp = Replayer(day_start_hour)
     states = result.states
+    scoped = result.scoped_states
     for ev in ordered:
+        dom = ev.domain or ""
+        if ev.is_migrate:
+            src_card = ev.migrate_from or ""
+            src_state = (
+                scoped.get((dom, src_card))
+                or scoped.get(("", src_card))
+                or states.get(src_card)
+            )
+            if src_state is not None:
+                cloned = replace(src_state, card=ev.card, last_event=ev)
+                scoped[(dom, ev.card)] = cloned
+                if ev.card not in states or cloned.last_review >= states[ev.card].last_review:
+                    states[ev.card] = replace(cloned)
+                src_first = (
+                    result.first_day_scoped.get((dom, src_card))
+                    if (dom, src_card) in result.first_day_scoped
+                    else result.first_day_scoped.get(("", src_card), result.first_day.get(src_card))
+                )
+                if src_first is not None:
+                    result.first_day_scoped.setdefault((dom, ev.card), src_first)
+                    result.first_day.setdefault(ev.card, src_first)
+            continue
         states[ev.card] = rp.apply(states.get(ev.card), ev)
+        scoped[(dom, ev.card)] = rp.apply(scoped.get((dom, ev.card)), ev)
         if not ev.is_import:
             day = learning_day(ev.ts, day_start_hour)
             result.review_days.add(day)
             result.reviews_by_day[day] = result.reviews_by_day.get(day, 0) + 1
             result.first_day.setdefault(ev.card, day)
+            result.first_day_scoped.setdefault((dom, ev.card), day)
+            result.reviewed_domains_by_day.setdefault((ev.card, day), set()).add(dom)
+
+
+def _scoped_state(result: ReplayResult, meta: CardMeta, domain: str) -> CardState | None:
+    """Return FSRS state for ``(domain, meta.id)``; falls back to legacy domain-less events."""
+    st = result.scoped_states.get((domain, meta.id))
+    if st is not None:
+        return st
+    if not domain or domain == meta.domain:
+        legacy = result.scoped_states.get(("", meta.id))
+        if legacy is not None:
+            return legacy
+    # Backwards compatibility with manually-constructed ReplayResult(states={...}) lacking scoped_states
+    if not result.scoped_states and meta.id in result.states:
+        return result.states[meta.id]
+    return None
+
+
+def _reviewed_domains_on_day(result: ReplayResult, meta: CardMeta, day: int) -> set[str]:
+    """Return the set of domain contexts in which ``meta.id`` was reviewed on ``day``."""
+    raw = result.reviewed_domains_by_day.get((meta.id, day))
+    if not raw:
+        return set()
+    out: set[str] = set()
+    for d in raw:
+        if d:
+            out.add(d)
+        elif meta.domain:
+            out.add(meta.domain)
+    return out
 
 
 def replay(events: Iterable[Event], *, day_start_hour: int = DAY_START_HOUR) -> ReplayResult:
@@ -658,7 +769,7 @@ def load(review_dir: Path, *, day_start_hour: int = DAY_START_HOUR,
 # --------------------------------------------------------------------------
 # State cache (docs section 4.1): a checkpoint of the replay plus how far each log was read
 # --------------------------------------------------------------------------
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 
 
 def cache_path(review_dir: Path, cache_dir: Path) -> Path:
@@ -680,7 +791,7 @@ def _cache_meta(day_start_hour: int) -> dict[str, Any]:
 
 
 def _key(ev: Event) -> list[Any]:
-    return [ev.instant_ms, ev.device, ev.card, ev.source, ev.line]
+    return [ev.instant_ms, ev.device, ev.card, ev.domain or "", ev.source, ev.line]
 
 
 def _load_full(review_dir: Path, day_start_hour: int):
@@ -754,8 +865,14 @@ def _state_from_json(card: str, d: Mapping[str, Any]) -> CardState:
 
 def _write_cache(path: Path, result: ReplayResult, files: dict[str, Any], watermark: Any,
                  day_start_hour: int) -> None:
+    scoped_json = {f"{d}\x00{c}": _state_to_json(st) for (d, c), st in result.scoped_states.items()}
+    first_scoped_json = {f"{d}\x00{c}": day for (d, c), day in result.first_day_scoped.items()}
+    rev_doms_json = {f"{c}\x00{day}": sorted(doms) for (c, day), doms in result.reviewed_domains_by_day.items()}
     data = {"meta": _cache_meta(day_start_hour), "files": files, "watermark": watermark,
             "states": {c: _state_to_json(st) for c, st in result.states.items()},
+            "scoped_states": scoped_json,
+            "first_day_scoped": first_scoped_json,
+            "reviewed_domains_by_day": rev_doms_json,
             "review_days": sorted(result.review_days),
             "reviews_by_day": {str(d): n for d, n in result.reviews_by_day.items()},
             "first_day": result.first_day, "issues": [i.as_dict() for i in result.issues]}
@@ -773,12 +890,27 @@ def _read_cache(path: Path, day_start_hour: int):
         data = json.loads(path.read_text(encoding="utf-8"))
         if data.get("meta") != _cache_meta(day_start_hour):
             return None
+        scoped_states: dict[tuple[str, str], CardState] = {}
+        for k, d in data.get("scoped_states", {}).items():
+            dom, _, card = k.partition("\x00")
+            scoped_states[(dom, card)] = _state_from_json(card, d)
+        first_day_scoped: dict[tuple[str, str], int] = {}
+        for k, day in data.get("first_day_scoped", {}).items():
+            dom, _, card = k.partition("\x00")
+            first_day_scoped[(dom, card)] = int(day)
+        rev_doms: dict[tuple[str, int], set[str]] = {}
+        for k, doms in data.get("reviewed_domains_by_day", {}).items():
+            card, _, day_s = k.rpartition("\x00")
+            rev_doms[(card, int(day_s))] = set(doms)
         result = ReplayResult(
             states={c: _state_from_json(c, d) for c, d in data["states"].items()},
             issues=[Issue(i["source"], i["line"], i["reason"]) for i in data["issues"]],
             review_days=set(data["review_days"]),
             reviews_by_day={int(d): n for d, n in data["reviews_by_day"].items()},
-            first_day=dict(data["first_day"]))
+            first_day=dict(data["first_day"]),
+            scoped_states=scoped_states,
+            first_day_scoped=first_day_scoped,
+            reviewed_domains_by_day=rev_doms)
         return result, dict(data["files"]), data["watermark"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -810,34 +942,51 @@ def _empty_counts() -> dict[str, int]:
             "learned": 0, "due": 0, "reviewed_today": 0, "due_not_reviewed_today": 0}
 
 
+def _record_bucket(bucket: dict[str, int], st: CardState | None, now: datetime, today: int,
+                   day_start_hour: int, mastered_days: float) -> None:
+    s = study_state(st, mastered_days)
+    due = is_due(st, now, day_start_hour)
+    reviewed = st is not None and st.last_day == today
+    bucket["total"] += 1
+    bucket[s] += 1
+    if s != "unlearned":
+        bucket["learned"] += 1
+    if due:
+        bucket["due"] += 1
+        if not reviewed:
+            bucket["due_not_reviewed_today"] += 1
+    if reviewed:
+        bucket["reviewed_today"] += 1
+
+
 def summarize(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, *,
               day_start_hour: int = DAY_START_HOUR,
               mastered_days: float = MASTERED_STABILITY_DAYS) -> dict[str, Any]:
-    """Counts for the whole vault and per domain."""
+    """Counts for the whole vault (deduplicated by card id) and per domain (scoped by ``(domain, card_id)``)."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     today = learning_day(now, day_start_hour)
     totals = _empty_counts()
     domains: dict[str, dict[str, int]] = {}
+    pointer_counts: dict[str, int] = {}
     known: set[str] = set()
     for meta in cards:
+        if meta.id in known:
+            continue
         known.add(meta.id)
-        st = result.states.get(meta.id)
-        row = domains.setdefault(meta.domain or "", _empty_counts())
-        s = study_state(st, mastered_days)
-        due = is_due(st, now, day_start_hour)
-        reviewed = st is not None and st.last_day == today
-        for bucket in (totals, row):
-            bucket["total"] += 1
-            bucket[s] += 1
-            if s != "unlearned":
-                bucket["learned"] += 1
-            if due:
-                bucket["due"] += 1
-                if not reviewed:
-                    bucket["due_not_reviewed_today"] += 1
-            if reviewed:
-                bucket["reviewed_today"] += 1
+        # Global totals: strictly deduplicated by card_id
+        _record_bucket(totals, result.states.get(meta.id), now, today, day_start_hour, mastered_days)
+        # Per-domain counts: independent per-(domain, card_id) FSRS state
+        card_domains = list(dict.fromkeys(_meta_domains(meta) or ("",)))
+        for d in card_domains:
+            bucket = domains.setdefault(d, _empty_counts())
+            st_d = _scoped_state(result, meta, d)
+            _record_bucket(bucket, st_d, now, today, day_start_hour, mastered_days)
+            if d and meta.domain and d != meta.domain:
+                pointer_counts[d] = pointer_counts.get(d, 0) + 1
+    for d, n_ptr in pointer_counts.items():
+        if n_ptr > 0 and d in domains:
+            domains[d]["pointer_cards"] = n_ptr
     new_today = sum(1 for card, day in result.first_day.items() if day == today and card in known)
     return {
         "now": format_local(now),
@@ -965,38 +1114,188 @@ def rank_cards(cards: Iterable[CardMeta], pillars: Mapping[str, PillarInfo],
 def eligible_new(meta: CardMeta, domains: Sequence[str]) -> bool:
     if meta.kind == "record" or meta.status == "needs-review":
         return False
-    return not domains or meta.domain in domains
+    return _in_domains(meta, domains)
 
 
 def build_queue(cards: Iterable[CardMeta], result: ReplayResult, now: datetime, *,
-                new_per_day: int = DEFAULT_NEW_PER_DAY, domains: Sequence[str] = (),
-                day_start_hour: int = DAY_START_HOUR) -> dict[str, Any]:
-    """Due cards first, then new cards in prerequisite order."""
+                new_per_day: int | None = None, domains: Sequence[str] = (),
+                day_start_hour: int | None = None,
+                policy: SchedulePolicy | None = None) -> dict[str, Any]:
+    """Due cards first, then new cards in prerequisite order, scoped per ``(domain, card_id)``.
+
+    - Single-domain study (``len(domains) == 1``): uses ``(domain, card_id)`` independent FSRS
+      state; does NOT bury cards reviewed in other domains today (unless ``policy.bury_in_single_domain``
+      is True), and annotates entries with ``reviewed_in_other_domains_today``.
+    - Multi-domain or vault-wide study (``len(domains) != 1``): when ``policy.cross_domain_bury`` is
+      True (default), prevents same-day priming contamination by scheduling at most one domain context
+      per ``card_id`` per day and recording buried sibling contexts in ``buried_cross_domain``.
+    """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    today = learning_day(now, day_start_hour)
+    pol = policy or ReviewPolicy()
+    eff_new_per_day = pol.new_per_day if new_per_day is None else new_per_day
+    eff_day_start = pol.day_start_hour if day_start_hour is None else day_start_hour
+    today = learning_day(now, eff_day_start)
     metas = list(cards)
-    due: list[tuple[datetime, str, CardMeta]] = []
-    candidates: list[CardMeta] = []
-    for meta in metas:
-        st = result.states.get(meta.id)
-        if st is None:
-            if eligible_new(meta, domains):
-                candidates.append(meta)
-        elif is_due(st, now, day_start_hour):
-            due.append((st.due, meta.id, meta))
-    due.sort(key=lambda x: (x[0], x[1]))
     known = {m.id for m in metas}
+    dom_list = list(dict.fromkeys(domains or ()))
+    single_domain = len(dom_list) == 1
+
+    due_entries: list[tuple[datetime, str, str, CardMeta, list[str]]] = []
+    # (scope_domain, meta, other_today)
+    new_pool_by_scope: list[tuple[str, CardMeta, list[str]]] = []
+    buried: list[dict[str, Any]] = []
+
+    if single_domain:
+        scope = dom_list[0]
+        for meta in metas:
+            if scope not in _meta_domains(meta):
+                continue
+            st = _scoped_state(result, meta, scope)
+            other_today = sorted(d for d in _reviewed_domains_on_day(result, meta, today) if d and d != scope)
+            if pol.bury_in_single_domain and other_today:
+                if st is None or is_due(st, now, eff_day_start):
+                    buried.append({
+                        "id": meta.id, "title": meta.title, "domain": scope,
+                        "home_domain": meta.domain, "reason": "reviewed_in_other_domain_today",
+                        "other_domains": other_today,
+                    })
+                continue
+            if st is None:
+                if eligible_new(meta, dom_list):
+                    new_pool_by_scope.append((scope, meta, other_today))
+            elif is_due(st, now, eff_day_start):
+                due_entries.append((st.due, meta.id, scope, meta, other_today))
+        due_entries.sort(key=lambda x: (x[0], x[1], x[2]))
+        cand_metas = [m for _, m, _ in new_pool_by_scope]
+        other_map = {m.id: ot for _, m, ot in new_pool_by_scope}
+        ordered, breaks = learning_order(cand_metas)
+        if result.first_day_scoped:
+            new_today = len({
+                card for (dom, card), day in result.first_day_scoped.items()
+                if day == today and card in known and (dom == scope or dom == "")
+            })
+        else:
+            new_today = sum(1 for card, day in result.first_day.items() if day == today and card in known)
+        quota = max(0, eff_new_per_day - new_today)
+        chosen_new = ordered[:quota]
+        final_due = [{"meta": m, "scope_domain": sc, "other_domains_today": ot} for _, _, sc, m, ot in due_entries]
+        final_new = [{"meta": m, "scope_domain": scope, "other_domains_today": other_map.get(m.id, [])}
+                     for m in chosen_new]
+        return {
+            "today": day_to_date(today).isoformat(),
+            "due": [e["meta"] for e in final_due],
+            "new": [e["meta"] for e in final_new],
+            "due_entries": final_due,
+            "new_entries": final_new,
+            "buried_cross_domain": buried,
+            "new_quota": quota,
+            "new_today": new_today,
+            "new_available": len(cand_metas),
+            "cycle_breaks": breaks,
+        }
+
+    # Multi-domain or vault-wide mode
+    dom_rank = {d: i for i, d in enumerate(dom_list)}
+    due_raw: list[tuple[datetime, str, int, str, CardMeta, list[str]]] = []
+    new_raw: list[tuple[str, int, CardMeta, list[str]]] = []
+
+    for meta in metas:
+        all_doms = _meta_domains(meta)
+        active_scopes = [d for d in all_doms if not dom_list or d in dom_list] if all_doms else ([""] if not dom_list else [])
+        reviewed_today = _reviewed_domains_on_day(result, meta, today)
+        for scope in active_scopes:
+            st = _scoped_state(result, meta, scope)
+            other_today = sorted(d for d in reviewed_today if d and d != scope)
+            is_home = 0 if (scope == meta.domain or not scope) else 1
+            s_prio = dom_rank.get(scope, len(dom_rank)) if dom_list else is_home
+            if st is None:
+                if not eligible_new(meta, dom_list):
+                    continue
+                if pol.cross_domain_bury and other_today:
+                    buried.append({
+                        "id": meta.id, "title": meta.title, "domain": scope,
+                        "home_domain": meta.domain, "reason": "reviewed_in_other_domain_today",
+                        "other_domains": other_today,
+                    })
+                    continue
+                new_raw.append((scope, s_prio, meta, other_today))
+            elif is_due(st, now, eff_day_start):
+                if pol.cross_domain_bury and other_today:
+                    buried.append({
+                        "id": meta.id, "title": meta.title, "domain": scope,
+                        "home_domain": meta.domain, "reason": "reviewed_in_other_domain_today",
+                        "other_domains": other_today,
+                    })
+                    continue
+                due_raw.append((st.due, meta.id, s_prio, scope, meta, other_today))
+
+    # Deduplicate same-day cross-domain siblings in multi-domain / vault-wide queue when cross_domain_bury is enabled
+    due_raw.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    kept_due_entries: list[dict[str, Any]] = []
+    scheduled_card_scope: dict[str, str] = {}
+    for _, cid, _, scope, meta, other_today in due_raw:
+        if pol.cross_domain_bury and cid in scheduled_card_scope:
+            buried.append({
+                "id": meta.id, "title": meta.title, "domain": scope,
+                "home_domain": meta.domain, "reason": "sibling_domain_scheduled_today",
+                "other_domains": [scheduled_card_scope[cid]],
+            })
+            continue
+        scheduled_card_scope.setdefault(cid, scope)
+        kept_due_entries.append({"meta": meta, "scope_domain": scope, "other_domains_today": other_today})
+
+    # Order new candidates by prerequisite topological order; bury duplicate sibling domain scopes
+    new_raw.sort(key=lambda x: (x[1], x[0], x[2].id))
+    kept_new_by_id: dict[str, tuple[str, CardMeta, list[str]]] = {}
+    extra_new_unburied: list[tuple[str, CardMeta, list[str]]] = []
+    for scope, _, meta, other_today in new_raw:
+        if pol.cross_domain_bury:
+            if meta.id in scheduled_card_scope:
+                buried.append({
+                    "id": meta.id, "title": meta.title, "domain": scope,
+                    "home_domain": meta.domain, "reason": "sibling_domain_scheduled_today",
+                    "other_domains": [scheduled_card_scope[meta.id]],
+                })
+                continue
+            if meta.id in kept_new_by_id:
+                buried.append({
+                    "id": meta.id, "title": meta.title, "domain": scope,
+                    "home_domain": meta.domain, "reason": "sibling_domain_scheduled_today",
+                    "other_domains": [kept_new_by_id[meta.id][0]],
+                })
+                continue
+            kept_new_by_id[meta.id] = (scope, meta, other_today)
+        else:
+            if meta.id not in kept_new_by_id:
+                kept_new_by_id[meta.id] = (scope, meta, other_today)
+            else:
+                extra_new_unburied.append((scope, meta, other_today))
+
+    ordered_unique, breaks = learning_order([m for _, m, _ in kept_new_by_id.values()])
+    expanded_new: list[dict[str, Any]] = []
+    extras_by_id: dict[str, list[tuple[str, CardMeta, list[str]]]] = {}
+    for tup in extra_new_unburied:
+        extras_by_id.setdefault(tup[1].id, []).append(tup)
+    for m in ordered_unique:
+        sc, _, ot = kept_new_by_id[m.id]
+        expanded_new.append({"meta": m, "scope_domain": sc, "other_domains_today": ot})
+        for sc2, m2, ot2 in extras_by_id.get(m.id, ()):
+            expanded_new.append({"meta": m2, "scope_domain": sc2, "other_domains_today": ot2})
+
     new_today = sum(1 for card, day in result.first_day.items() if day == today and card in known)
-    quota = max(0, new_per_day - new_today)
-    ordered, breaks = learning_order(candidates)
+    quota = max(0, eff_new_per_day - new_today)
+    chosen_new_entries = expanded_new[:quota]
     return {
         "today": day_to_date(today).isoformat(),
-        "due": [m for _, _, m in due],
-        "new": ordered[:quota],
+        "due": [e["meta"] for e in kept_due_entries],
+        "new": [e["meta"] for e in chosen_new_entries],
+        "due_entries": kept_due_entries,
+        "new_entries": chosen_new_entries,
+        "buried_cross_domain": buried,
         "new_quota": quota,
         "new_today": new_today,
-        "new_available": len(candidates),
+        "new_available": len(expanded_new),
         "cycle_breaks": breaks,
     }
 
@@ -1012,12 +1311,15 @@ def default_device_id(prefix: str = "cli") -> str:
 def make_event(card: str, *, device: str, now: datetime, mode: str = "agent",
                rating: int | None = None, items: Sequence[Mapping[str, Any]] | None = None,
                grader: str | None = None, ms: int | None = None,
-               answer: str | None = None, feedback: str | None = None) -> dict[str, Any]:
+               answer: str | None = None, feedback: str | None = None,
+               domain: str | None = None) -> dict[str, Any]:
     """Build and validate a review event. ``rating`` defaults to the minimum item rating."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
     obj: dict[str, Any] = {"v": SCHEMA_VERSION, "ts": format_local(now), "device": device,
                            "card": card, "mode": mode}
+    if domain:
+        obj["domain"] = domain
     clean_items = [dict(i) for i in items] if items else []
     if rating is None and clean_items:
         rating = min(int(i["rating"]) for i in clean_items)
@@ -1028,6 +1330,26 @@ def make_event(card: str, *, device: str, now: datetime, mode: str = "agent",
     for key, value in (("grader", grader), ("answer", answer), ("feedback", feedback), ("ms", ms)):
         if value is not None:
             obj[key] = value
+    parse_event(obj)
+    return obj
+
+
+def make_migrate_event(from_card: str, to_card: str, *, domain: str, device: str, now: datetime,
+                       reason: str | None = None) -> dict[str, Any]:
+    """Build and validate an append-only ``mode="migrate"`` progress migration event."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    obj: dict[str, Any] = {
+        "v": SCHEMA_VERSION,
+        "ts": format_local(now),
+        "device": device,
+        "card": to_card,
+        "from_card": from_card,
+        "domain": domain,
+        "mode": MODE_MIGRATE,
+    }
+    if reason:
+        obj["reason"] = reason
     parse_event(obj)
     return obj
 
@@ -1226,29 +1548,38 @@ def status_report(review_dir: Path, cards: Iterable[CardMeta], now: datetime, *,
 
 
 def queue_report(review_dir: Path, cards: Iterable[CardMeta], now: datetime, *,
-                 new_per_day: int = DEFAULT_NEW_PER_DAY, domains: Sequence[str] = (),
+                 new_per_day: int | None = None, domains: Sequence[str] = (),
                  read_card: Callable[[CardMeta], str] | None = None,
                  limit: int | None = None, section: str = DEFAULT_REVIEW_SECTION,
                  taxonomy: Mapping[str, PillarInfo] | None = None,
-                 cache_dir: Path | None = None, waiting: Sequence[str] = ()) -> dict[str, Any]:
+                 cache_dir: Path | None = None,
+                 policy: SchedulePolicy | None = None) -> dict[str, Any]:
     """Queue as JSON-ready data. With ``read_card`` each entry carries its questions.
 
     Pass ``taxonomy`` (from ``build_taxonomy``) so new cards come in the same order as in the
     Obsidian plugin: study domain, then pillar order, then topic position.
-
-    ``waiting`` names the cards to be looked at again before anything else: their kind is ``"reread"`` and they
-    come first, due or not (a bridge whose canonical card changed after the bridge was written; the rows are of
-    :mod:`secondbrain.pointers`).
     """
-    result = load(review_dir, cache_dir=cache_dir)
+    pol = policy or ReviewPolicy()
+    result = load(review_dir, day_start_hour=pol.day_start_hour, cache_dir=cache_dir)
     metas = rank_cards(cards, taxonomy, domains) if taxonomy is not None else list(cards)
-    q = build_queue(metas, result, now, new_per_day=new_per_day, domains=domains)
-    wanted = set(waiting)
+    q = build_queue(metas, result, now, new_per_day=new_per_day, domains=domains, policy=pol)
 
-    def entry(meta: CardMeta, kind: str) -> dict[str, Any]:
-        st = result.states.get(meta.id)
+    def entry(item: Mapping[str, Any], kind: str) -> dict[str, Any]:
+        meta: CardMeta = item["meta"]
+        scope: str = item["scope_domain"]
+        other_today: list[str] = item["other_domains_today"]
+        st = _scoped_state(result, meta, scope)
         row: dict[str, Any] = {"id": meta.id, "title": meta.title, "domain": meta.domain,
                                "path": meta.path, "kind": kind}
+        if scope and scope != meta.domain:
+            row["scope_domain"] = scope
+        all_doms = _meta_domains(meta)
+        if len(all_doms) > 1:
+            row["domains"] = list(all_doms)
+        if pol.include_overlap_notice and meta.overlap_notice:
+            row["overlap_notice"] = meta.overlap_notice
+        if other_today:
+            row["reviewed_in_other_domains_today"] = other_today
         if st is not None:
             row["due"] = format_utc(st.due)
             row["state"] = st.state
@@ -1257,26 +1588,50 @@ def queue_report(review_dir: Path, cards: Iterable[CardMeta], now: datetime, *,
                                 for i in extract_review_items(read_card(meta), section)]
         return row
 
-    # a record is not read, so it never waits here; a needs-review card does (this list is not the learning
-    # queue: the owner reads the narrow card again, whatever its status keeps it out of)
-    reread = [m for m in metas if m.id in wanted and m.kind != "record"]
-    rows = ([entry(m, "reread") for m in reread] +
-            [entry(m, "due") for m in q["due"] if m.id not in wanted] +
-            [entry(m, "new") for m in q["new"] if m.id not in wanted])
+    rows = ([entry(e, "due") for e in q["due_entries"]] +
+            [entry(e, "new") for e in q["new_entries"]])
     if limit is not None:
         rows = rows[:limit]
-    return {"today": q["today"], "due_count": len(q["due"]), "new_count": len(q["new"]),
+    buried = q["buried_cross_domain"]
+    return {"today": q["today"], "due_count": len(q["due_entries"]), "new_count": len(q["new_entries"]),
             "new_quota": q["new_quota"], "new_available": q["new_available"],
-            "cycle_breaks": len(q["cycle_breaks"]), "reread_count": len(reread), "cards": rows}
+            "cycle_breaks": len(q["cycle_breaks"]),
+            "buried_cross_domain_count": len(buried),
+            "buried_cross_domain": buried,
+            "cards": rows}
 
 
 def log_review(review_dir: Path, card: str, *, device: str, now: datetime, mode: str = "agent",
                rating: int | None = None, items: Sequence[Mapping[str, Any]] | None = None,
                grader: str | None = None, fmt: str = "jsonl",
-               cache_dir: Path | None = None) -> dict[str, Any]:
-    """Append one review and return the card's new state."""
-    event = make_event(card, device=device, now=now, mode=mode, rating=rating, items=items, grader=grader)
+               cache_dir: Path | None = None, domain: str | None = None) -> dict[str, Any]:
+    """Append one review and return the card's new state (scoped by ``domain`` when supplied)."""
+    event = make_event(card, device=device, now=now, mode=mode, rating=rating, items=items,
+                       grader=grader, domain=domain)
     path = append_event(review_dir, event, fmt=fmt)
     result = load(review_dir, cache_dir=cache_dir)
-    st = result.states.get(card)
+    st = result.scoped_states.get((domain or "", card)) if domain else result.states.get(card)
+    if st is None:
+        st = result.states.get(card)
     return {"written": str(path), "event": event, "state": st.as_dict() if st else None}
+
+
+def migrate_progress(review_dir: Path, *, from_card: str, to_card: str, domain: str,
+                     device: str, now: datetime, reason: str | None = None,
+                     fmt: str = "jsonl", cache_dir: Path | None = None) -> bool:
+    """Append a ``mode="migrate"`` event copying FSRS state from ``(domain, from_card)`` to ``(domain, to_card)``.
+
+    Never modifies or deletes historical event lines. Returns ``True`` if a migration event was written,
+    or ``False`` if ``from_card`` had no review state to migrate.
+    """
+    result = load(review_dir, cache_dir=cache_dir)
+    has_state = (
+        (domain, from_card) in result.scoped_states
+        or ("", from_card) in result.scoped_states
+        or from_card in result.states
+    )
+    if not has_state:
+        return False
+    event = make_migrate_event(from_card, to_card, domain=domain, device=device, now=now, reason=reason)
+    append_event(review_dir, event, fmt=fmt)
+    return True

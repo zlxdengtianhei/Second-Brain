@@ -162,15 +162,24 @@ def back_up(snapshot, ids, T) -> list[str]:
     """The review page's way back up: for each pillar of today's cards (in queue order), what the pillar answers
     and what ties the cards together: the recap of the newest applied `sb explain --pillar` of that pillar, and
     the relations among today's cards."""
+    from . import membership
     from .moc import PillarGraph
     domains = (snapshot.catalog or {}).get('domains') or {}
     graph = PillarGraph(snapshot)
+    by_card_members: dict[str, list] = {}
+    for m in membership.members(snapshot):
+        by_card_members.setdefault(m.card_id, []).append(m)
     groups: dict = {}
     for cid in ids:
         card = snapshot.cards.get(cid)
-        moc = (domains.get(card.domain) or {}).get('moc') if card else None
-        if card is not None and (moc, card.fm.get('pillar')) in graph.page:
-            groups.setdefault((moc, card.domain, card.fm.get('pillar')), []).append(card)
+        if card is None:
+            continue
+        for m in by_card_members.get(cid, ()):
+            moc = (domains.get(m.domain) or {}).get('moc')
+            if (moc, m.pillar) in graph.page:
+                bucket = groups.setdefault((moc, m.domain, m.pillar), [])
+                if all(c.id != card.id for c in bucket):
+                    bucket.append(card)
     if not groups:
         return []
     recaps = _pillar_recaps(snapshot.root)
@@ -199,7 +208,10 @@ def back_up(snapshot, ids, T) -> list[str]:
                         links.append((pair, T['back_up_link'].format(a=c.title, type=rel['type'],
                                                                      b=here[rel['target']].title)))
         if links:
-            out.append(T['back_up_links'].format(links=T['domain_sep'].join(x[1] for x in links[:4])))
+            shown_links = T['domain_sep'].join(x[1] for x in links[:4])
+            if len(links) > 4:
+                shown_links += T['back_up_links_more'].format(n=len(links) - 4)
+            out.append(T['back_up_links'].format(links=shown_links))
         crossing = _cross_lines(snapshot, domain, pillar, cards, T)
         out.extend(crossing[:CROSS_LINES])
         if len(crossing) > CROSS_LINES:  # never dropped without a word
@@ -222,18 +234,27 @@ def _cross_lines(snapshot, domain, pillar, cards, T) -> list[str]:
     out = []
     for card in cards:
         for b in crossref.bridged(snapshot, card):
-            line = T['back_up_cross_same' if b['strength'] == 'same' else 'back_up_cross_close'].format(
-                a=card.title, domain=b['domain_title'], b=link(b['target'], b['title']))
+            if b['strength'] == 'same':
+                key = 'back_up_cross_same'
+            elif b.get('type') == 'similar_to':
+                key = 'back_up_cross_related'
+            else:
+                key = 'back_up_cross_close'
+            line = T[key].format(a=card.title, domain=b['domain_title'], b=link(b['target'], b['title']))
             out.append(line + (T['back_up_cross_diff'].format(note=b['note'].replace('[[', '').replace(']]', '')) if b.get('note') else ''))
-        for where in crossref.pointed(snapshot, card):
-            out.append(T['back_up_cross_pointer'].format(a=card.title, domain=where))
+        if card.domain == domain:
+            for where in crossref.pointed(snapshot, card):
+                out.append(T['back_up_cross_pointer'].format(a=card.title, domain=where))
     for p in crossref.pointed_from(snapshot, domain, pillar):
         out.append(T['back_up_cross_held'].format(domain=p['domain_title'], b=link(p['target'], p['title'])))
     return out
 
 
 def _pillar_recaps(root) -> dict:
-    """``{(domain, pillar): recap}`` of the newest applied whole-pillar explanation of each pillar."""
+    """``{(domain, pillar): recap}`` of the newest applied whole-pillar explanation of each pillar
+    that has not been invalidated by a later :mod:`secondbrain.placement` relocation."""
+    from .placement import load_recap_invalidations
+    invalidated = load_recap_invalidations(root)
     out, when = {}, {}
     try:
         listed = jobs.list_jobs(root)
@@ -254,13 +275,26 @@ def _pillar_recaps(root) -> dict:
         except (OSError, ValueError, KeyError, StopIteration):
             continue
         key = (anchor.get('domain'), anchor.get('pillar'))
-        if text and state.get('updated_at', '') >= when.get(key, ''):
+        updated_at = state.get('updated_at', '')
+        inv_at = invalidated.get(key)
+        if inv_at and updated_at:
+            try:
+                u_dt = datetime.fromisoformat(updated_at.replace('Z', '+00:00'))
+                i_dt = datetime.fromisoformat(inv_at.replace('Z', '+00:00'))
+                if u_dt <= i_dt:
+                    continue
+            except ValueError:
+                if updated_at <= inv_at:
+                    continue
+        elif inv_at:
+            continue
+        if text and updated_at >= when.get(key, ''):
             from .explain import MARKER
             titles = {n['id']: n.get('title') for n in packet['nodes']}
             names = {r['id']: r.get('title') for r in jobs.artifact(root, state, 'candidate')['nodes'] if r.get('title')}
             quote = labels.explain()['quote']
             out[key] = MARKER.sub(lambda m: quote % (names.get(m.group(1)) or titles.get(m.group(1)) or m.group(1)), text)
-            when[key] = state.get('updated_at', '')
+            when[key] = updated_at
     return out
 
 
@@ -273,9 +307,19 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
     now = review_time(today)
     queue = reviews.queue(snapshot.root, now, snapshot=snapshot)
     due = [{'id': r['id'], 'title': r['title'], 'path': r['path'][:-3], 'domain': r['domain'],
-            'due': reviews.local_day(r['due'], now.tzinfo)} for r in queue['cards'] if r['kind'] == 'due']
-    new = [{'id': r['id'], 'title': r['title'], 'path': r['path'][:-3], 'domain': r['domain']}
+            'due': reviews.local_day(r['due'], now.tzinfo),
+            **({'scope_domain': r['scope_domain']} if r.get('scope_domain') else {}),
+            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {}),
+            **({'reviewed_in_other_domains_today': r['reviewed_in_other_domains_today']}
+               if r.get('reviewed_in_other_domains_today') else {})}
+           for r in queue['cards'] if r['kind'] == 'due']
+    new = [{'id': r['id'], 'title': r['title'], 'path': r['path'][:-3], 'domain': r['domain'],
+            **({'scope_domain': r['scope_domain']} if r.get('scope_domain') else {}),
+            **({'overlap_notice': r['overlap_notice']} if r.get('overlap_notice') else {}),
+            **({'reviewed_in_other_domains_today': r['reviewed_in_other_domains_today']}
+               if r.get('reviewed_in_other_domains_today') else {})}
            for r in queue['cards'] if r['kind'] == 'new']
+    buried = list(queue.get('buried_cross_domain') or ())
     cycles = queue['prerequisite_cycles']
     issues = ([{'code': 'learning_order_cycle', 'groups': cycles['groups'], 'cards': cycles['cards'],
                 'queue_breaks': queue['cycle_breaks'],
@@ -285,9 +329,17 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
                           'sb refresh lists the groups.'}]
               if queue['cycle_breaks'] else [])
     counts = {'scanned': len(snapshot.cards), 'due': len(due), 'new': len(new),
-              'new_available': queue['new_available'], 'new_quota': queue['new_quota']}
+              'new_available': queue['new_available'], 'new_quota': queue['new_quota'],
+              'buried_cross_domain': len(buried)}
     state = {'date': today.isoformat(), 'source': 'review registry', 'due': due, 'new': new,
+             'buried_cross_domain': buried,
              'counts': counts, 'issues': issues, 'generated_by': 'secondbrain'}
+    from . import membership, pointers as pointer_store
+    ptr_rows = pointer_store.load(snapshot.root) if snapshot.root is not None else []
+    multi_domain_ids = {
+        cid for cid in snapshot.cards
+        if len(membership.domains_of(cid, snapshot, ptr_rows)) > 1
+    }
     T = labels.pages()
     lines = ['---', f'date: {today.isoformat()}', 'generated_by: secondbrain', '---', '',
              T['review_title'].format(date=today.isoformat()), '',
@@ -296,10 +348,23 @@ def review_projection(snapshot, today: date, *, extra_targets=(), generated_at=N
         lines.extend([f'## {title}', ''])
         for r in rows:
             detail = f' · {r[label]}' if label else ''
-            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}')
+            scope_dom = r.get('scope_domain') or (r['domain'] if r['id'] in multi_domain_ids else None)
+            scope_str = (
+                f' · {T["scope_perspective"].format(domain=membership.domain_display_name(snapshot, scope_dom))}'
+                if scope_dom and (scope_dom != r['domain'] or r['id'] in multi_domain_ids)
+                else ''
+            )
+            other = (
+                f' · {T["reviewed_other_domains"].format(domains=T["domain_sep"].join(membership.domain_display_name(snapshot, d) for d in r["reviewed_in_other_domains_today"]))}'
+                if r.get('reviewed_in_other_domains_today') else ''
+            )
+            notice = f' · _{r["overlap_notice"]}_' if r.get('overlap_notice') else ''
+            lines.append(f'- [[{r["path"]}|{r["title"]}]]{detail}{scope_str}{other}{notice}')
         if not rows:
             lines.append(T['none'])
         lines.append('')
+    if buried:
+        lines.extend([T['buried_cross_domain_note'].format(n=len(buried)), ''])
     lines.extend([T['new_left'].format(available=queue['new_available'], n=len(new), date=today.isoformat(),
                                        hour=reviews.day_start_hour()), ''])
     back = back_up(snapshot, [r['id'] for r in due + new], T)
@@ -345,17 +410,30 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     number of open conflicts when the write records new ones; otherwise they
     are counted from the conflict record on disk, as `sb status` does.
     """
+    from . import membership
     reads = {} if reads is None else reads
     lay = _layout(snapshot)
-    counts = Counter(c.domain for c in snapshot.cards.values())
+    all_members = membership.members(snapshot)
+    member_ids_by_domain: dict[str, set[str]] = {}
+    ptr_ids_by_domain: dict[str, set[str]] = {}
+    for m in all_members:
+        member_ids_by_domain.setdefault(m.domain, set()).add(m.card_id)
+        if m.via == 'pointer':
+            ptr_ids_by_domain.setdefault(m.domain, set()).add(m.card_id)
+    counts = Counter({d: len(ids) for d, ids in member_ids_by_domain.items()})
+    ptr_counts = Counter({d: len(ids) for d, ids in ptr_ids_by_domain.items()})
     missing = sum(not c.fm.get('pillar') or not c.fm.get('topic') for c in snapshot.cards.values())
     catalog = snapshot.catalog
     directory_counts = _directory_counts(snapshot.root, final_paths, removed_paths)
     T = labels.pages()
     rows = [T['inventory'].format(date=today, cards=len(snapshot.cards), domains=len(catalog['domains']),
                                   missing=missing), '', *T['track_table']]
+    def _dom_cell(d: str) -> str:
+        if ptr_counts[d] > 0:
+            return T['domain_cell_pointers'].format(domain=d, total=counts[d], ptrs=ptr_counts[d])
+        return f'{d} {counts[d]}'
     for track in catalog['tracks']:
-        rows.append(f'| {track["title"]} | ' + T['domain_sep'].join(f'{d} {counts[d]}' for d in track['domains']) + ' |')
+        rows.append(f'| {track["title"]} | ' + T['domain_sep'].join(_dom_cell(d) for d in track['domains']) + ' |')
     rows += ['', T['dirs_title'], '', *T['dirs_table']]
     rows += [f'| `{d}/` | {directory_counts[d]:,} |' for d in directory_counts]
     rows += ['', T['stats_note']]
@@ -393,8 +471,14 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
             title = catalog['domains'][d]['moc']
             if title not in seen:
                 seen.add(title)
-                total = sum(counts[x] for x, m in catalog['domains'].items() if m['moc'] == title)
-                home.append(T['map_line'].format(path=f'{lay.mocs}/{title}', title=title, n=total))
+                moc_doms = [x for x, m in catalog['domains'].items() if m['moc'] == title]
+                unique_ids = set().union(*(member_ids_by_domain.get(x, set()) for x in moc_doms))
+                home_ids = {c.id for c in snapshot.cards.values() if c.domain in moc_doms}
+                ptr_n = len(unique_ids - home_ids)
+                line = T['map_line'].format(path=f'{lay.mocs}/{title}', title=title, n=len(unique_ids))
+                if ptr_n > 0:
+                    line += T['map_line_pointers'].format(n=ptr_n)
+                home.append(line)
         home.append('')
     home += [T['stats_title'], '', stats, '', *T['maintenance']]
     files = {lay.home: '\n'.join(home).encode()}

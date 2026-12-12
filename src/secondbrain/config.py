@@ -205,6 +205,27 @@ class ExplainConfig:
 
 
 @dataclass(frozen=True)
+class RegroupConfig:
+    #: Share of sampled member cards another model family must file under the right new name, given only the names
+    #: and their one-line why, before `sb regroup` adds a level a reader must choose at (new sibling pillars, a new
+    #: domain). Below it the names are not clear enough to click on: the groups stay headings on the page. A signal
+    #: line (decision D-05), tuned by how often executed splits are later regrouped again.
+    smell_pass: float = 0.8
+    #: Member cards sampled per new name (all of them when a name has fewer). Protects: the same names pass or fail
+    #: by what the plan says, not by which cards were drawn. From the retest: one plan re-sampled 6 times at 5 per
+    #: name scored 0.73-0.93 (one fail at 0.8); at 10 per name 0.83-1.0 (all pass); another plan 0.80-0.93 at 10.
+    smell_per_group: int = 10
+
+    def __post_init__(self):
+        if not isinstance(self.smell_pass, (int, float)) or isinstance(self.smell_pass, bool) \
+                or not 0 < self.smell_pass <= 1:
+            raise ValueError('regroup.smell_pass must be a number above 0 and at most 1')
+        if not isinstance(self.smell_per_group, int) or isinstance(self.smell_per_group, bool) \
+                or not 1 <= self.smell_per_group <= 50:
+            raise ValueError('regroup.smell_per_group must be a whole number from 1 to 50')
+
+
+@dataclass(frozen=True)
 class Settings:
     vault: Path | None = None
     layout: VaultLayout = field(default_factory=VaultLayout)
@@ -215,6 +236,7 @@ class Settings:
     ingest: IngestConfig = field(default_factory=IngestConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     explain: ExplainConfig = field(default_factory=ExplainConfig)
+    regroup: RegroupConfig = field(default_factory=RegroupConfig)
     card_language: str = 'en'         # en | zh (card headings and the text of generated pages)
     card_language_set: bool = False   # the config file sets [cards] language (else the vault's is used)
     card_diagrams: bool = True        # run the diagram step after review (secondbrain.diagrams)
@@ -243,7 +265,7 @@ def _dataclass(cls, values: dict, name: str):
 
 def parse(data: dict, *, source: Path | None = None) -> Settings:
     top = {'vault', 'layout', 'executor', 'review', 'model_families', 'ingest', 'cards',
-           'taxonomy', 'git', 'state_dir', 'export', 'explain'}
+           'taxonomy', 'git', 'state_dir', 'export', 'explain', 'regroup'}
     unknown = sorted(set(data) - top)
     if unknown:
         raise ValueError(f'Unknown config sections or keys: {unknown}')
@@ -290,6 +312,7 @@ def parse(data: dict, *, source: Path | None = None) -> Settings:
         ingest=_dataclass(IngestConfig, _ingest_keys(_section(data, 'ingest')), 'ingest'),
         export=export,
         explain=explain,
+        regroup=_dataclass(RegroupConfig, dict(_section(data, 'regroup')), 'regroup'),
         card_language=language,
         card_language_set='language' in cards,
         card_diagrams=diagrams,

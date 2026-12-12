@@ -44,12 +44,20 @@ def test_a_patch_adds_numbered_propositions_review_cards_a_source_and_a_relation
     ('## Propositions\n- first\n- second\n\n## Review cards\nq::a\n', 'not numbered'),
     ('## Propositions\n- P1. one\n- P3. three\n\n## Review cards\nq::a\n', 'not numbered'),
     ('## Propositions\n- P1. one\n\n## Review cards\nquestion without answer\n', 'has no ::'),
-    ('## Propositions\n- P1. one\n', 'no review-card section'),
 ])
 def test_a_card_out_of_sb_format_is_refused(body, reason):
     with pytest.raises(cardfmt.PatchRefused, match=reason):
         cardfmt.patch(f'---\nid: demo_x\ntitle: X\n---\n{body}'.encode(), add_props=['new'],
                       taken={'propositions': ['new']})
+
+
+def test_a_card_without_review_card_section_can_be_patched_and_creates_one():
+    raw = b'---\nid: demo_x\ntitle: X\n---\n## Propositions\n- P1. one\n'
+    out = cardfmt.patch(raw, add_props=['two'], add_flashcards=[{'q': 'Q1?', 'a': 'A1.'}],
+                        taken={'propositions': ['two'], 'flashcards': [{'q': 'Q1?', 'a': 'A1.'}]})
+    _, body = parse_note(out)
+    assert cardfmt.propositions_of(body) == ['one', 'two']
+    assert cardfmt.flashcards_of(body) == [{'q': 'Q1?', 'a': 'A1.'}]
 
 
 def test_a_replacement_outside_the_cards_propositions_is_refused():

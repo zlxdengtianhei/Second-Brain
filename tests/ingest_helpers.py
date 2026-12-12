@@ -222,7 +222,7 @@ def keep_all(packet, _patches=None, _disputes=(), **decisions):
         given = (_patches or {}).get(group['target'])
         patches.append({'target': group['target'], **(given if given is not None else {
             'propositions': [p for c in cards for p in c['propositions']],
-            'flashcards': [f for c in cards for f in c['flashcards']]})})
+            'flashcards': [f for c in cards for f in (c.get('flashcards') or [])]})})
     return {'cards': [row(c) for c in packet['cards']],
             'new_topics': [{'id': t['id'], 'overlap': 'distinct', **_level(decisions.get(t['id'], {}), topic=True)}
                            for t in packet['new_topics']],

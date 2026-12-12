@@ -235,23 +235,18 @@ def apply(root: Path, job_id: str) -> dict:
     evidence_domains = {c['domain'] for c in packet['evidence_cards']}
     card_by_id = {c['id']: c for c in packet['evidence_cards']}
 
-    changes: list[Change] = []
+    from . import placement, pointers as pointer_store
     new_catalog = _catalog_after(catalog_now, packet, proposal)
     lay = layouts.of(root)
-    catalog_raw = read_bytes(root, lay.catalog)
-    changes.append(Change(lay.catalog, digest(catalog_raw),
-                          (json.dumps(new_catalog, ensure_ascii=False, indent=2) + '\n').encode('utf-8')))
-
     pillar_rel = lay.taxonomy_path(packet['moc'])
     if read_bytes(root, pillar_rel) is not None:
         raise Conflict(f'Taxonomy file exists already: {pillar_rel}')
-    changes.append(Change(pillar_rel, None, _serialise_taxonomy(proposal['taxonomy'])))
 
     domain = packet['domain']
     new_taxonomy = normalise_taxonomy(proposal['taxonomy'])
     new_pillars = {p['name']: p for p in new_taxonomy['pillars'] if isinstance(p, dict) and p.get('name')}
     updated = dict(snapshot.cards)
-    moved = []
+    move_objs: list[placement.Move] = []
     affected = set(evidence_domains) | {domain}
     for row in proposal['migrations']:
         card = snapshot.cards[row['id']]
@@ -261,39 +256,61 @@ def apply(root: Path, job_id: str) -> dict:
         if read_bytes(root, new_path) is not None:
             raise Conflict(f'Move target exists already: {new_path}')
         new_raw, new_fm, new_body = _relocated_bytes(card, domain, row)
-        changes.append(Change(new_path, None, new_raw))
-        changes.append(Change(card.path, card.sha256, None))
         updated[card.id] = replace(card, path=new_path, domain=domain, raw=new_raw,
                                    fm=with_topic(new_fm, new_pillars), body=new_body, sha256=digest(new_raw))
-        moved.append((card, domain))
-    if moved:
-        changes.append(_registry_change(root, moved))
+        move_objs.append(placement.Move(card.id, domain, row['pillar'], row['topic']))
 
     emptied, kept, taxonomies = _emptied_pillars(snapshot, updated)
-    for moc, tax in taxonomies.items():
-        rel = lay.taxonomy_path(moc)
-        raw = read_bytes(root, rel)
-        changes.append(Change(rel, None if raw is None else digest(raw), _serialise_taxonomy(tax)))
+    # Keep any pillar that still carries cross-domain pointers (unless those pointers were removed)
+    current_ptrs = pointer_store.load(root)
+    if current_ptrs and taxonomies:
+        moc_of = {d: m.get('moc') for d, m in (snapshot.catalog.get('domains') or {}).items() if isinstance(m, dict)}
+        ptr_pillars = {(moc_of.get(r.get('domain')), r.get('pillar')) for r in current_ptrs}
+        for moc_title in list(taxonomies):
+            orig_tax = snapshot.taxonomies[moc_title]
+            still_used = [n for n in emptied.get(moc_title, ()) if (moc_title, n) in ptr_pillars]
+            if still_used:
+                rem = [n for n in emptied[moc_title] if n not in still_used]
+                if rem:
+                    emptied[moc_title] = rem
+                    taxonomies[moc_title] = {
+                        **orig_tax,
+                        'pillars': [p for p in orig_tax['pillars']
+                                    if not (isinstance(p, dict) and p.get('name') in rem)],
+                    }
+                else:
+                    emptied.pop(moc_title, None)
+                    taxonomies.pop(moc_title, None)
 
-    projected = replace(snapshot, cards=updated, catalog=new_catalog,
-                        taxonomies={**snapshot.taxonomies, **taxonomies, packet['moc']: new_taxonomy})
-    # a removed pillar's page may be named by any map (how the pillars connect), so then every map is rebuilt
-    projection = build_mocs(projected, affected_domains=None if taxonomies else affected)
-    changes.extend(_projection_changes(root, projection))
-    stale = [c for moc in sorted(taxonomies) for c in stale_pages(root, moc, projection)]
-    linked = referrers(root, [c.relative_path for c in stale], projection.files)
-    if linked:
-        shown = '; '.join(f'{page} ← {", ".join(files)}' for page, files in linked.items())
-        raise Conflict(f'pages of the pillars this move empties are still named by files the program does not '
-                       f'write: {shown}. Change those links first.')
-    changes.extend(stale)
-
-    return jobs.finish_transaction(root, job_id,
-        {'status': 'applied', 'pending': [], 'created_domain': domain,
-         'moc': packet['moc'], 'migrations': len(proposal['migrations']),
-         'relation_words': [w['type'] for w in proposal.get('relation_words') or []],
-         'pillars_removed': emptied, 'empty_pillars_kept': kept,
-         'pages_removed': [c.relative_path for c in stale],
-         'projection_metrics': projection.metrics,
-         'checks_summary': {'catalog_domains': len(new_catalog.get('domains') or {}),
-                            'affected_domains': sorted(affected)}}, changes)
+    pplan = placement.plan(
+        snapshot,
+        moves=move_objs,
+        taxonomy_overrides={**taxonomies, packet['moc']: new_taxonomy},
+        catalog_override=new_catalog,
+        reason=packet.get('reason', f'domcreate {domain}'),
+        evidence=(job_id,),
+        rebuild_entries=False,
+        review_page_mode='none',
+        rebuild_all_mocs=bool(taxonomies),
+        affected_domains=tuple(sorted(affected)),
+    )
+    res = placement.apply(
+        root,
+        pplan,
+        job_id=job_id,
+        snapshot=snapshot,
+        finish_job_update={
+            'status': 'applied', 'pending': [], 'created_domain': domain,
+            'moc': packet['moc'], 'migrations': len(proposal['migrations']),
+            'relation_words': [w['type'] for w in proposal.get('relation_words') or []],
+            'pillars_removed': emptied, 'empty_pillars_kept': kept,
+            'checks_summary': {'catalog_domains': len(new_catalog.get('domains') or {}),
+                               'affected_domains': sorted(affected)},
+        },
+    )
+    # Record pages_removed on job state for caller compatibility
+    if res.job_state is not None and res.pages_removed != tuple(res.job_state.get('pages_removed') or ()):
+        return jobs.update(root, job_id, pages_removed=list(res.pages_removed))
+    if res.job_state is not None and 'pages_removed' not in res.job_state:
+        return jobs.update(root, job_id, pages_removed=list(res.pages_removed))
+    return res.job_state

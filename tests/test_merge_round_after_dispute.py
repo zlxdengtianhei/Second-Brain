@@ -33,10 +33,15 @@ def test_a_round_after_a_dispute_keeps_the_merge_of_round_0_and_the_record_agree
     root, job_id, _ = job(tmp_path)
 
     def rejudge(p):
-        if again == 'broken':  # fails the checks every time: the card waits for the owner
-            return {'slug': 'lantern-queue', 'overlap': 'sideways', 'with': [], 'reason': 'r'}
-        return {'slug': 'lantern-queue', 'overlap': again, 'with': [EXISTING] if again == 'same' else [],
-                'reason': 'judged again'}
+        items = []
+        for it in p['items']:
+            slug = it['card']['slug']
+            if again == 'broken':  # fails the checks every time: the card waits for the owner
+                items.append({'slug': slug, 'overlap': 'sideways', 'with': [], 'reason': 'r'})
+            else:
+                items.append({'slug': slug, 'overlap': again, 'with': [EXISTING] if again == 'same' else [],
+                              'reason': 'judged again'})
+        return {'items': items}
     checks = []
     done = run(root, job_id, reviewer(checks, check=check, rejudge=rejudge, levels=LEVELS))
     assert len(checks) == 2 and checks[1].chunk == 'xc01.r1'  # the round after the dispute ran

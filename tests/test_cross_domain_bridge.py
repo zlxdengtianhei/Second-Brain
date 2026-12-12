@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from secondbrain import bridges, cli, decisions, explain, overlap, pointers, reviews, service
+from secondbrain import bridges, cards as cardfmt, cli, decisions, explain, merge, overlap, pointers, reviews, service
 from secondbrain.executors import FakeExecutor
 from secondbrain.pipelines import ingest, source_check
 from secondbrain.store import read_bytes
@@ -128,35 +128,35 @@ def test_the_merge_check_judging_same_across_two_domains_writes_one_card_and_a_p
     assert not any(p.id == 'arrival-order' for p in snapshot.cards.values())
     # the second domain's pillar page carries the pointer, and only the pointer: no description of its own
     [text] = list(moc_pages(root, 'canonical card stands in').values())
-    assert 'the canonical card stands in "attention"' in text
+    assert 'the canonical card stands in "Example Attention Map"' in text
     assert OTHER_PILLAR in text
-    # the record the readers use (one row, the digest of the card it points at)
+    # the record the readers use (one row, pointing by stable card id, no into_sha)
     [row] = pointers.load(root)
     assert row['kind'] == 'pointer' and row['into'] == ids['queue-order'] and row['domain'] == OTHER_DOMAIN
-    assert row['into_sha'] == canonical.sha256
+    assert 'into_sha' not in row
     cross = service.Service(root).status()['cross_domain']
     assert cross['pointers'] == 1 and cross['bridges'] == 0 and cross['candidates'] == 0
 
 
-def test_a_vault_without_a_strong_bridge_type_gets_the_weak_one_and_says_so(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends', strong=False)
-    assert result['status'] == 'applied'
-    [bridge] = result['bridges']
-    assert bridge['type'] == 'similar_to'
-    cards = read_snapshot(root).cards
-    [produced] = result['produced']
-    assert [r['type'] for r in cards[produced['id']].fm['relations']] == ['similar_to']
+def _make_existing_sb_format(root):
+    """Give EXISTING a valid sb propositions + review cards body so it can accept Scheme 2 merges."""
+    path = next((root / '10_Knowledge').rglob(f'{EXISTING}.md'))
+    head = path.read_bytes().decode('utf-8').split('\n---\n', 1)[0] + '\n---\n'
+    body = ('## 本质\n已有卡正文，保持逐字不动。\n\n## 命题\n- P1. 已有卡的第一条命题。\n\n'
+            '## 相关\n暂无。\n\n## 复习卡\n已有卡问？::已有卡答。\n')
+    path.write_bytes((head + body).encode('utf-8'))
 
 
-def test_a_card_of_a_second_domain_that_extends_an_existing_card_is_written_next_to_it(tmp_path):
-    """The chunk reviewer's level puts it in the patch set; the program keeps it because the domains differ."""
+def test_cross_domain_extends_merges_into_canonical_and_writes_pointer_and_ledger(tmp_path):
+    """Scheme 2: cross-domain ``extends`` merges propositions & flashcards into canonical, writes a pointer
+    in the non-home domain, and appends a reversible ``merge_ledger.jsonl`` record (no narrow duplicate card)."""
     root = add_strong_bridge_type(build_ingest_vault(tmp_path / 'vault'))
+    _make_existing_sb_format(root)
     settings(chunk_chars=1000)
     (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
     pebble = {**CARDS['queue-order'], 'slug': 'pebble-order', 'title': 'Pebble order in a pebble queue',
               'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
-              'relations': [{'type': 'same_concept_as', 'target': EXISTING,
-                             'note': 'the same concept in another domain'}],
+              'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'extends existing'}],
               'source_quotes': [ORDER_QUOTE], 'propositions': ['Pebbles keep arrival order.']}
 
     def producer(task):
@@ -170,28 +170,70 @@ def test_a_card_of_a_second_domain_that_extends_an_existing_card_is_written_next
             {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
 
     def reviewer(task):
-        if is_source_check_task(task):  # one chunk only: it never runs, but keeps the answer shape
+        if is_source_check_task(task):
             return keep_all(task.packet)
         return {'cards': [{'slug': 'pebble-order', 'decision': 'accept', 'overlap': 'extends',
-                           'with': [EXISTING], 'reason': 'it answers the existing card\'s question'}],
+                           'with': [EXISTING], 'home': DOMAIN, 'home_reason': 'canonical stays in attention',
+                           'reason': 'it extends the existing card from another domain'}],
                 'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
     job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
     result = ingest.advance(root, job['job_id'], producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
                             reviewer=FakeExecutor('claude-test', responder=reviewer))
     assert result['status'] == 'applied'
-    # written next to the existing card, not merged into it, with the bridge to it
-    [produced] = result['produced']
-    assert produced['slug'] == 'pebble-order' and produced['domain'] == OTHER_DOMAIN
-    [bridge] = result['bridges']
-    assert bridge['into'] == EXISTING and bridge['domains'] == [OTHER_DOMAIN, DOMAIN]
+    assert result['produced'] == []
+    assert result['bridges'] == []
+    [pointer] = result['pointers']
+    assert pointer['into'] == EXISTING and (pointer['domain'], pointer['pillar']) == (OTHER_DOMAIN, OTHER_PILLAR)
     cards = read_snapshot(root).cards
-    # the producer wrote that relation itself, so its note stays
-    assert {'type': 'same_concept_as', 'target': EXISTING,
-            'note': 'the same concept in another domain'} in cards[produced['id']].fm['relations']
     assert EXISTING in cards and cards[EXISTING].domain == DOMAIN
-    # and the pair is recorded, so a later change of the canonical card can be noticed (it is the bridge's end)
+    assert 'Pebbles keep arrival order.' in cardfmt.propositions_of(cards[EXISTING].body)
     [row] = pointers.load(root)
-    assert row['kind'] == 'bridge' and row['narrow'] == produced['id'] and row['into'] == EXISTING
+    assert row['kind'] == pointers.POINTER and row['into'] == EXISTING and row['domain'] == OTHER_DOMAIN
+    active = merge.active_merges(root)
+    assert len(active) == 1 and active[0]['canonical']['id'] == EXISTING
+
+
+def test_cross_domain_extends_with_home_in_new_domain_atomically_relocates_canonical(tmp_path):
+    """Scheme 2 with ``home == new_domain``: canonical card moves to OTHER_DOMAIN, merges content, leaves a
+    reverse pointer in DOMAIN, and records one active merge_ledger entry."""
+    root = add_strong_bridge_type(build_ingest_vault(tmp_path / 'vault'))
+    _make_existing_sb_format(root)
+    settings(chunk_chars=1000)
+    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE, encoding='utf-8')
+    pebble = {**CARDS['queue-order'], 'slug': 'pebble-order', 'title': 'Pebble order in a pebble queue',
+              'domain': OTHER_DOMAIN, 'pillar': OTHER_PILLAR, 'topic': OTHER_TOPIC,
+              'relations': [{'type': 'similar_to', 'target': EXISTING, 'note': 'extends existing'}],
+              'source_quotes': [ORDER_QUOTE], 'propositions': ['Pebbles keep arrival order.']}
+
+    def producer(task):
+        text = task.packet['chunk']['text']
+        if ORDER_QUOTE in text:
+            return {'cards': [pebble], 'new_topics': [], 'coverage': [
+                {'source_quote': ORDER_QUOTE, 'disposition': 'card', 'cards': [pebble['slug']], 'reason': 'r'},
+                {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope',
+                 'reason': 'rest'}]}
+        return {'cards': [], 'new_topics': [], 'coverage': [
+            {'source_quote': text.strip().splitlines()[-1].strip(), 'disposition': 'out_of_scope', 'reason': 'rest'}]}
+
+    def reviewer(task):
+        if is_source_check_task(task):
+            return keep_all(task.packet)
+        return {'cards': [{'slug': 'pebble-order', 'decision': 'accept', 'overlap': 'extends',
+                           'with': [EXISTING], 'home': OTHER_DOMAIN, 'home_reason': 'new domain is true home',
+                           'reason': 'new domain owns the concept'}],
+                'new_topics': [], 'coverage': {'decision': 'accept', 'reason': 'ok'}}
+    job = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)
+    result = ingest.advance(root, job['job_id'], producer=FakeExecutor('gpt-test', responder=with_diagrams(producer)),
+                            reviewer=FakeExecutor('claude-test', responder=reviewer))
+    assert result['status'] == 'applied'
+    cards = read_snapshot(root).cards
+    assert cards[EXISTING].domain == OTHER_DOMAIN
+    assert 'Pebbles keep arrival order.' in cardfmt.propositions_of(cards[EXISTING].body)
+    [row] = pointers.load(root)
+    assert row['kind'] == pointers.POINTER and row['into'] == EXISTING and row['domain'] == DOMAIN
+    active = merge.active_merges(root)
+    assert len(active) == 1 and active[0]['canonical']['id'] == EXISTING
+    assert active[0]['pointer']['domain'] == DOMAIN
 
 
 def test_a_chain_of_close_bridges_is_never_one_concept_but_a_chain_of_strong_ones_is():
@@ -261,7 +303,7 @@ def test_the_chunk_reviewer_judging_same_across_two_domains_writes_a_pointer_and
     assert EXISTING in snapshot.cards and snapshot.cards[EXISTING].domain == DOMAIN
     assert not any(c.domain == OTHER_DOMAIN and c.title.startswith('Tide') for c in snapshot.cards.values())
     [text] = list(moc_pages(root, 'canonical card stands in').values())
-    assert OTHER_PILLAR in text and 'the canonical card stands in "attention"' in text
+    assert OTHER_PILLAR in text and 'the canonical card stands in "Example Attention Map"' in text
     cross = service.Service(root).status()['cross_domain']
     assert cross['pointers'] == 1 and cross['bridges'] == 0
 
@@ -299,47 +341,12 @@ def test_the_same_inside_one_domain_is_still_dropped(tmp_path):
     assert pointers.load(root) == []
 
 
-def test_the_bridge_the_result_reports_is_the_one_the_card_holds(tmp_path):
-    """The card links its existing card by its own guess: the program changes that one relation's type, so the
-    report and the card agree (one relation per target survives the fold)."""
-    root, result = one_chunk(tmp_path, 'extends')
-    assert result['status'] == 'applied'
-    [bridge] = result['bridges']
-    cards = read_snapshot(root).cards
-    [produced] = result['produced']
-    held = [r for r in cards[produced['id']].fm['relations'] if r.get('target') == EXISTING]
-    assert [r['type'] for r in held] == [bridge['type']] == ['same_concept_as']
-    # the bridge says where the two differ, in the judge's words on this pair
-    assert held[0]['note'] == 'the same point said in the second domain'
-    assert service.Service(root).status()['cross_domain']['strong'] == 1
-
-
-def test_the_program_says_which_relation_type_it_changed_for_a_bridge(tmp_path):
-    """The judge's probe: the card named the other card ``depends_on``, and the bridge took that relation's place.
-
-    A relation the producer wrote is not changed quietly: the result names the card, the target, the type it had
-    and the one it now has (the step in the decision record says why, too).
-    """
-    root, result = one_chunk(tmp_path, 'extends', relations=[
-        {'type': 'depends_on', 'target': EXISTING, 'note': 'it needs that card first'}])
-    assert result['status'] == 'applied'
-    [retyped] = result['retyped_relations']
-    [produced] = result['produced']
-    assert retyped == {'card': produced['id'], 'target': EXISTING, 'was': ['depends_on'],
-                       'now': result['bridges'][0]['type']}
-    cards = read_snapshot(root).cards
-    assert [r['type'] for r in cards[produced['id']].fm['relations'] if r['target'] == EXISTING] == ['same_concept_as']
-    # the record keeps the reason: a reader of the job can see what the bridge replaced
-    steps = [e for e in result['decision_record'] if e.get('op') == 'retype_relation']
-    assert steps and steps[-1]['data']['was'] == ['depends_on'] and 'depends_on' in steps[-1]['data']['why']
-
-
 def test_route_keeps_a_same_in_one_domain_a_drop_and_a_same_across_two_domains_a_pointer():
     """The control for the level the chunk reviewer gives: only two domains change ``same`` into a pointer."""
     entries: list = []
     decisions.record(entries, 'overlap.existing', 'card-a', {'overlap': 'same', 'with': ['card-b'], 'reason': 'r'},
                      role='reviewer', slot='c01')
-    assert overlap.route(entries, 'card-a')['outcome'] == 'drop'  # no domains told: as before bridges
+    assert overlap.route(entries, 'card-a')['outcome'] == 'drop'
     assert overlap.route(entries, 'card-a', {'card-a': DOMAIN, 'card-b': DOMAIN}.get)['outcome'] == 'drop'
     pointed = overlap.route(entries, 'card-a', {'card-a': DOMAIN, 'card-b': OTHER_DOMAIN}.get)
     assert pointed['outcome'] == 'drop' and pointed['how'] == 'point' and pointed['with'] == ['card-b']
@@ -364,12 +371,6 @@ def test_the_source_levels_read_a_same_across_two_domains_as_nothing_written():
 
 
 def test_the_apply_step_reads_the_source_outcomes_with_the_same_domains_as_the_write(tmp_path):
-    """The judge's second point: ``_apply_job`` recomputed the outcomes of the patch set without the domains.
-
-    It read right only because every card of the patch set has an ``outcome.program`` step (which short-circuits
-    the levels). Should that step ever be missing, the same domains as the write decide now, so the two cannot
-    differ.
-    """
     entries: list = []
     decisions.step(entries, 'classification', 'card-a', 'propose', role='producer', slot='c01',
                    data={'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC})
@@ -381,13 +382,14 @@ def test_the_apply_step_reads_the_source_outcomes_with_the_same_domains_as_the_w
     fates = {'card-a': {'how': 'written', 'target': 'card-b'}}
     with_domains = ingest._fate_outcomes(entries, [{'accepted': cards, 'repeats': {}}], fates, True,
                                          {'card-a': DOMAIN, 'card-b': OTHER_DOMAIN})
-    assert with_domains == {'card-a': 'drop'}  # nothing is written: the pointer stands for it
-    # the same record read without the domains is the old, wrong answer; it is what the fix replaced
+    assert with_domains == {'card-a': 'drop'}
     assert overlap.outcome(entries, 'card-a', checked=True)['outcome'] == 'merge'
 
 
-def test_explain_says_in_which_domain_the_bridge_stands_and_what_that_side_says(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
+def test_explain_says_in_which_domain_an_explicit_cross_domain_relation_stands(tmp_path):
+    """Distinct cards in two domains linked by an explicit ``same_concept_as`` relation show cross-domain info."""
+    root, result = one_chunk(tmp_path, 'distinct', relations=[
+        {'type': 'same_concept_as', 'target': EXISTING, 'note': 'the same point said in the second domain'}])
     assert result['status'] == 'applied'
     [produced] = result['produced']
     snapshot = read_snapshot(root)
@@ -395,7 +397,7 @@ def test_explain_says_in_which_domain_the_bridge_stands_and_what_that_side_says(
     bridged = [n for n in nodes if n['kind'] == 'card' and n.get('bridges')]
     assert bridged and bridged[0]['card_id'] == produced['id']
     [bridge] = bridged[0]['bridges']
-    assert bridge['target'] == EXISTING and bridge['strength'] == 'same'
+    assert bridge['target'] == EXISTING and bridge['strength'] == 'close'
     assert bridge['domain_title'] == 'Example Attention Map'
     page = explain.assemble({'language': 'en', 'anchor': {'kind': 'card', 'ids': [produced['id']]},
                              'nodes': nodes},
@@ -405,7 +407,7 @@ def test_explain_says_in_which_domain_the_bridge_stands_and_what_that_side_says(
                             {}, snapshot)
     words = explain.to_markdown(page)
     assert 'this concept is also used in "Example Attention Map"' in words
-    assert 'what it says there: ' in words  # what the other side says, not only where it stands
+    assert 'what it says there: ' in words
     assert 'this concept is also used in' in explain.to_html(page)
 
 
@@ -452,55 +454,44 @@ def test_a_pillar_page_with_a_pointer_is_built_again_when_the_canonical_card_cha
     after = read_bytes(root, page_path).decode('utf-8')
     assert after != before
     assert '已有卡正文写了新的一句' in after and '已有卡正文，保持' not in after
-    # the row keeps the digest it was written with: the page is built again while the card differs from it
+    # pointers track by stable card id only (no into_sha)
     [row] = pointers.load(root)
-    assert row['into_sha'] != read_snapshot(root).cards[EXISTING].sha256
+    assert row['into'] == EXISTING and 'into_sha' not in row
 
 
-def test_a_bridge_leaves_its_narrow_card_to_be_looked_at_when_the_canonical_card_changes(tmp_path):
-    """`sb review queue` lists the narrow card first, as ``reread``; editing that card ends the wait."""
-    root, result = one_chunk(tmp_path, 'extends')
+def test_retired_bridge_rows_are_ignored_and_not_queued_as_reread(tmp_path):
+    """Retired BRIDGE rows and waiting()/reread queue entries are no longer produced."""
+    root, result = one_chunk(tmp_path, 'same')
     assert result['status'] == 'applied'
-    [produced] = result['produced']
     now = reviews.now_local()
-    before = reviews.queue(root, now)
-    assert before['reread_count'] == 0
+    assert 'reread_count' not in reviews.queue(root, now)
     existing = read_snapshot(root).cards[EXISTING]
     raw = (root / existing.path).read_text(encoding='utf-8')
     (root / existing.path).write_text(raw.replace('已有卡正文', '已有卡正文改了', 1), encoding='utf-8')
     after = reviews.queue(root, now)
-    assert after['reread_count'] == 1
-    [row] = [r for r in after['cards'] if r['kind'] == 'reread']
-    assert row['id'] == produced['id']
-    assert service.Service(root).status()['cross_domain']['waiting'] == 1
-    # looking at the narrow card is editing it: the wait ends
-    narrow = read_snapshot(root).cards[produced['id']]
-    narrow_raw = (root / narrow.path).read_text(encoding='utf-8')
-    (root / narrow.path).write_text(narrow_raw + '\nOne more reading pass.\n', encoding='utf-8')
-    assert reviews.queue(root, now)['reread_count'] == 0
+    assert 'reread_count' not in after
+    assert 'waiting' not in service.Service(root).status()['cross_domain']
 
 
 def test_settle_gives_one_answer_for_every_level_and_both_domains():
     strong = lambda domain: ('similar_to', 'same_concept_as')  # noqa: E731
     assert bridges.settle('existing', 'distinct', 'other', DOMAIN, OTHER_DOMAIN, strong)['how'] == 'distinct'
-    assert bridges.settle('existing', 'same', 'other', DOMAIN, DOMAIN, strong) == \
-        {'how': 'drop', 'type': None, 'reason': None}
+    same_dom = bridges.settle('existing', 'same', 'other', DOMAIN, DOMAIN, strong)
+    assert same_dom['how'] == 'drop' and same_dom['type'] is None and same_dom['home'] == DOMAIN
     assert bridges.settle('existing', 'extends', 'other', DOMAIN, DOMAIN, strong)['how'] == 'merge'
     assert bridges.settle('source', 'same', 'other', DOMAIN, DOMAIN, strong)['how'] == 'merge'
-    # one concept: no second description, a pointer
+    # one concept across two domains: no second description, a pointer
     for side, level in (('existing', 'same'), ('source', 'same')):
         point = bridges.settle(side, level, 'other', DOMAIN, OTHER_DOMAIN, strong)
         assert point['how'] == 'point' and point['type'] is None and 'pointer' in point['reason']
-    # close, but each domain says its own thing: a narrow card each and a bridge
-    apart = bridges.settle('existing', 'extends', 'other', DOMAIN, OTHER_DOMAIN, strong)
-    assert apart['how'] == 'apart' and apart['type'] == 'same_concept_as'
-    assert 'one concept in two domains' in apart['reason'] and '(same_concept_as)' in apart['reason']
-    assert bridges.settle('source', 'extends', 'other', DOMAIN, OTHER_DOMAIN, strong)['how'] == 'apart'
-    weak = bridges.settle('existing', 'extends', 'other', DOMAIN, OTHER_DOMAIN, lambda domain: ('similar_to',))
-    assert weak['how'] == 'apart' and weak['type'] == 'similar_to'
-    none = bridges.settle('existing', 'extends', 'other', DOMAIN, OTHER_DOMAIN, lambda domain: ())
-    assert none['how'] == 'apart' and none['type'] is None and 'no bridge type' in none['reason']
-    # no domain known (a card the vault does not hold): the level's own outcome holds
+        assert point['home'] == OTHER_DOMAIN
+    # Scheme 2: cross-domain extends merges into one canonical card + pointer in the non-home domain
+    mp = bridges.settle('existing', 'extends', 'other', DOMAIN, OTHER_DOMAIN, strong)
+    assert mp['how'] == 'merge_pointer' and mp['type'] is None and mp['home'] == OTHER_DOMAIN
+    mp_moved = bridges.settle('existing', 'extends', 'other', DOMAIN, OTHER_DOMAIN, strong, home=DOMAIN)
+    assert mp_moved['how'] == 'merge_pointer' and mp_moved['home'] == DOMAIN
+    assert bridges.settle('source', 'extends', 'other', DOMAIN, OTHER_DOMAIN, strong)['how'] == 'merge_pointer'
+    # no domain known: the level's own outcome holds
     assert bridges.settle('existing', 'same', 'other', None, OTHER_DOMAIN, strong)['how'] == 'drop'
     assert bridges.settle('existing', 'same', None, DOMAIN, OTHER_DOMAIN, strong)['how'] == 'drop'
 

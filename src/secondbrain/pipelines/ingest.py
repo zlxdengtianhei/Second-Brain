@@ -46,7 +46,7 @@ from .. import levels
 from ..vault import Card, append_list_items, parse_note, pillars_of, read_snapshot, with_topic
 from .. import retrieval
 from . import amend as amends
-from . import answerfix, cardlint, card_diagrams, chunking, notecheck, notes, source_check, split
+from . import answerfix, cardlint, card_diagrams, chunking, notecheck, notes, source_check
 from .chunking import chunk_text
 from .routing import route
 
@@ -771,10 +771,10 @@ def named_titles(cards) -> set:
 
 
 def _aux_slot(name: str) -> bool:
-    """True for a slot that is not a chunk's: diagrams, the merge check, a dispute, a split card, a model note, the
+    """True for a slot that is not a chunk's: diagrams, the merge check, a batch dispute rejudge, a model note, the
     check of a review's notes."""
     return card_diagrams.is_slot(name) or source_check.is_slot(name) or _is_rejudge(name) or \
-        split.is_slot(_base(name)) or notes.is_slot(name) or notecheck.is_slot(name)
+        notes.is_slot(name) or notecheck.is_slot(name)
 
 
 def _note_due(state: dict, packet: dict, base: str) -> str | None:
@@ -941,7 +941,8 @@ def producer_packet(root: Path, state: dict, packet: dict, slot: str) -> dict:
            **_note_part(root, state, packet, base),
            **({'placement': packet['placement']} if packet.get('placement') else {}),
            'rules': {'new_topics_per_source': packet['settings']['new_topics_per_source'],
-                     'flashcards_per_card': [2, 4], 'id_prefix': packet['settings']['id_prefix']}}
+                     'flashcards_per_card': 'one_per_reviewable_point',
+                     'id_prefix': packet['settings']['id_prefix']}}
     if packet.get('retry'):
         out['retry'] = _retry_view(packet, base)
     if rnd:
@@ -1106,7 +1107,7 @@ def program_repairs(root: Path, state: dict) -> list[dict]:
              'what': 'the answer carried fields only the program writes; the program took them out before checking it'}
             for run in runs if run.get('program_fields_removed')]
     for slot, info in sorted((state.get('chunks') or {}).items()):
-        if (info.get('candidate') or {}).get('path') and (not _aux_slot(slot) or split.is_slot(_base(slot))):
+        if (info.get('candidate') or {}).get('path') and not _aux_slot(slot):
             out += [{'slot': slot, **r}
                     for r in jobs.artifact(root, state, 'candidate', slot).get('program_repairs') or []]
     return out
@@ -1317,8 +1318,8 @@ def validate_candidate(packet: dict, payload: dict, *, slot: str, other_cards: l
         if not isinstance(conf, list) or any(not isinstance(x, str) or not x.strip() for x in conf):
             errors.append(f'{where}.confusions must be a list of strings')
         cards_qa = c.get('flashcards')
-        if not isinstance(cards_qa, list) or not 2 <= len(cards_qa) <= 4:
-            errors.append(f'{where}.flashcards must hold 2-4 question/answer pairs')
+        if not isinstance(cards_qa, list):
+            errors.append(f'{where}.flashcards must be a list of question/answer pairs')
         else:
             for qa in cards_qa:
                 if not isinstance(qa, dict) or not all(isinstance(qa.get(k), str) and qa[k].strip() for k in ('q', 'a')):
@@ -1679,12 +1680,6 @@ ANSWER_ROLES = (
     AnswerRole('note check', 'reviewer', lambda s: notecheck.is_slot(s), lambda s: notecheck.SCHEMA,
                count='invalid_reviews', error='last_review_error', used_up='without',
                skip='its cards stay as the review accepted them'),
-    # a split card's check does not refuse two links to one card and asks for a typed link to the card it narrows,
-    # which a relation repair could drop: its text and quotes are repaired, its relations left to the check
-    AnswerRole('split producer', 'producer', lambda s: split.is_slot(_base(s)), lambda s: split.CARD_SCHEMA,
-               rounds=True, repairs=_repair_rounds, cards='card', repair_rules=('title', 'card_id', 'quote')),
-    AnswerRole('split reviewer', 'reviewer', lambda s: split.is_slot(_base(s)), lambda s: split.REVIEW_SCHEMA,
-               count='invalid_reviews', error='last_review_error', repairs=_repair_rounds),
     AnswerRole('context note', 'producer', lambda s: notes.is_slot(s),
                lambda s: notes.CONCEPTS_SCHEMA if s == notes.CONCEPTS_SLOT else notes.SUMMARY_SCHEMA,
                used_up='without', skip="the chunk has the program's note alone"),
@@ -1807,8 +1802,7 @@ def _validate_submission(packet: dict, payload: dict, *, role: str, candidate=No
     records: list = []
     if spec.cards:  # a role that writes cards: the program repairs them here, first, for every such role
         payload, records = _repaired(packet, state, root, chunk, spec, payload, draft)
-        seen.update(fixed=payload, records=records, text=_chunk_text(packet, _split_item(state, chunk)['chunk']
-                                                                      if split.is_slot(chunk) else _base(chunk)))
+        seen.update(fixed=payload, records=records, text=_chunk_text(packet, _base(chunk)))
     if card_diagrams.is_slot(chunk):
         return card_diagrams.validate_answer(payload)
     if source_check.is_slot(chunk):
@@ -1830,16 +1824,6 @@ def _validate_submission(packet: dict, payload: dict, *, role: str, candidate=No
         if chunk == notes.CONCEPTS_SLOT:
             return notes.validate_concepts(payload, [c['chunk_id'] for c in effective_chunks(packet, state)])
         return notes.validate_summary(payload)
-    if split.is_slot(chunk):
-        item = _split_item(state, chunk)
-        if role == 'reviewer':
-            return split.validate_review(payload, card=(candidate or {}).get('card'),
-                                         existing=len(item['existing_propositions']))
-        taken = {c['slug'] for c in _other_cards(root, state, packet, None)} | set(_vault_ids_titles(root)[0])
-        checked = split.validate_card(item, payload, text=_chunk_text(packet, item['chunk']), taken=taken,
-                                      catalog_types=set(_relation_types(packet['catalog'])),
-                                      siblings=_split_siblings(root, state, item))
-        return {**checked, **({'program_repairs': records} if records else {})}
     existing_ids, existing_titles, existing_domains = _vault_ids_titles(root)
     if role == 'reviewer':
         review = validate_review(candidate, payload, existing_ids, packet['catalog']['domains'])
@@ -1873,25 +1857,15 @@ def _repaired(packet: dict, state: dict, root, slot: str, spec: AnswerRole, payl
     if not isinstance(payload, dict):
         return payload, []
     existing = set(_vault_ids_titles(root)[0])
-    if spec.cards == 'cards':
-        base, rnd = _base(slot), _round(slot)
-        kept = _accepted_so_far(root, state, base, rnd) if rnd else {}
-        text, targets = _chunk_text(packet, base), existing | {c['slug'] for c in _other_cards(root, state, packet, base)} \
-            | set(kept)
-        whole = answerfix.merge(draft['payload'], payload) if draft else payload
-    else:
-        item = _split_item(state, slot)
-        text = _chunk_text(packet, item['chunk'])
-        targets = existing | {c['slug'] for c in _other_cards(root, state, packet, None)} | {item['with']}
-        if not isinstance(payload.get('card'), dict):
-            return payload, []
-        whole = {'cards': [payload['card']]}
+    base, rnd = _base(slot), _round(slot)
+    kept = _accepted_so_far(root, state, base, rnd) if rnd else {}
+    text, targets = _chunk_text(packet, base), existing | {c['slug'] for c in _other_cards(root, state, packet, base)} \
+        | set(kept)
+    whole = answerfix.merge(draft['payload'], payload) if draft else payload
     written = _written_slugs(packet)
     context = answerfix.Context(text=text, catalog=packet['catalog'], prefix=packet['settings']['id_prefix'],
                                 title_of=_existing_titles(root), targets=targets | set(written), written=written)
     fixed, records = answerfix.repair(whole, context, rules=spec.repair_rules)
-    if spec.cards == 'card':
-        return {**payload, 'card': fixed['cards'][0]}, records
     return fixed, list((draft or {}).get('repairs') or []) + records
 
 
@@ -2001,8 +1975,6 @@ class _Facts:
         earlier_slot = _judged_in(earlier_slot)
         if _base(earlier_slot) != _base(slot) or _round(slot) <= _round(earlier_slot):
             return False
-        if split.is_slot(slot):  # a split slot rewrites one card, its plan's
-            return obj == _split_item(self.state, slot)['slug']
         return obj == _base(slot) or obj in self._objects(slot)
 
     def refiled(self, obj: str, earlier_slot: str, slot: str) -> bool:
@@ -2077,16 +2049,18 @@ def record_decisions(packet: dict, payload: dict, *, role: str, candidate, root,
                              role='reviewer', slot=chunk, run=run['run_id'],
                              reason=_again(entries, 'verdict', row['slug'], chunk, facts), facts=facts)
         return
-    if _is_rejudge(chunk):  # the chunk reviewer's level again, after the merge check disputed it
-        decisions.record(entries, 'overlap.existing', payload['slug'],
-                         {'overlap': payload['overlap'], 'with': list(payload.get('with') or []),
-                          'reason': payload['reason']}, role='reviewer', slot=chunk, run=run['run_id'],
-                         reason='dispute', facts=_Facts(root, state))
-        return
-    if split.is_slot(chunk):
-        producer_run = ((state.get('chunks') or {}).get(chunk) or {}).get('candidate', {}).get('run_id')
-        split.record(_split_item(state, chunk), candidate['card'], payload, entries, slot=chunk, run=run['run_id'],
-                     producer_run=producer_run, facts=_Facts(root, state))
+    if _is_rejudge(chunk):  # batch re-judgement of all disputed cards in one call
+        facts = _Facts(root, state)
+        for item in payload.get('items') or []:
+            data = {'overlap': item['overlap'], 'with': list(item.get('with') or []),
+                    'reason': item['reason']}
+            if item.get('home'):
+                data['home'] = item['home']
+            if item.get('home_reason'):
+                data['home_reason'] = item['home_reason']
+            decisions.record(entries, 'overlap.existing', item['slug'], data,
+                             role='reviewer', slot=chunk, run=run['run_id'],
+                             reason='dispute', facts=facts)
         return
     facts, base = _Facts(root, state), _base(chunk)
     producer_run = ((state.get('chunks') or {}).get(chunk) or {}).get('candidate', {}).get('run_id')
@@ -2100,8 +2074,12 @@ def record_decisions(packet: dict, payload: dict, *, role: str, candidate, root,
                          reason=_again(entries, 'verdict', slug, chunk, facts), facts=facts)
         if row['decision'] != 'accept':
             continue
-        decisions.record(entries, 'overlap.existing', slug,
-                         {'overlap': row['overlap'], 'with': list(row.get('with') or []), 'reason': row['reason']},
+        ov_data = {'overlap': row['overlap'], 'with': list(row.get('with') or []), 'reason': row['reason']}
+        if row.get('home'):
+            ov_data['home'] = row['home']
+        if row.get('home_reason'):
+            ov_data['home_reason'] = row['home_reason']
+        decisions.record(entries, 'overlap.existing', slug, ov_data,
                          role='reviewer', slot=chunk, run=run['run_id'],
                          reason=_again(entries, 'overlap.existing', slug, chunk, facts), facts=facts)
         relations = [{k: v for k, v in r.items() if k in ('type', 'target', 'note', 'tier') and v}
@@ -2165,10 +2143,12 @@ def _routed(state: dict, settled: list[dict], domain_of=None) -> list[dict]:
     not told apart, as before bridges.
     """
     entries = state.get('decisions') or []
-    # a disputed card whose judgement again kept failing the program's checks: it waits for the owner, out of the
-    # merge check's patch set (:func:`_for_merge`), with the dispute and the last refusal
-    given_up = {name.split('-', 1)[1]: info for name, info in (state.get('chunks') or {}).items()
-                if _is_rejudge(name) and info.get('given_up') and not info.get('review')}
+    # disputed cards whose batch re-judgement kept failing the program's checks wait for the owner
+    given_up: dict[str, dict] = {}
+    for name, info in (state.get('chunks') or {}).items():
+        if _is_rejudge(name) and info.get('given_up') and not info.get('review'):
+            for slug, d_reason in (info.get('disputes') or {}).items():
+                given_up[slug] = {'dispute': d_reason, 'given_up': info['given_up']}
     here = _domains(entries, {s: c for o in settled for s, c in o['accepted'].items()}, domain_of or {}) \
         if domain_of is not None else None
     out = []
@@ -2216,24 +2196,37 @@ def _domains(entries: list, cards: dict, vault: dict):
     return domain_of
 
 
+def _conflict_pairs(settled: list[dict]) -> set[tuple[str, str]]:
+    """``{(slug, target_id)}`` pairs with open factual conflicts reported by producer or reviewer."""
+    return {
+        (row['slug'], row['with'])
+        for o in settled
+        for row in (o.get('conflicts') or ())
+        if isinstance(row, dict) and row.get('slug') and row.get('with')
+    }
+
+
 def _for_merge(root: Path, packet: dict, routed: list[dict]) -> list[dict]:
     """``routed`` with ``repeats`` cut to the patch set the merge check composes patches for.
 
     A card that extends an existing card is in it only when the job merges
-    (``merge_into_existing``) and that card exists and can take a patch
-    (:func:`secondbrain.cards.patchable`); any other is written next to it,
-    needs-review (:func:`_repeat_fates`).
+    (``merge_into_existing``), that card exists and can take a patch
+    (:func:`secondbrain.cards.patchable`), and the pair has no factual conflict;
+    any other is written next to it, needs-review (:func:`_repeat_fates`).
     """
     if not _merging(packet):
         return [{**o, 'repeats': {}} for o in routed]
     if not any(o.get('repeats') for o in routed):
         return routed
     snapshot = read_snapshot(root)
+    conflicts = _conflict_pairs(routed)
 
-    def takes(card):
+    def takes(slug, card):
         old = snapshot.cards.get(card['_with'])
+        if (slug, card['_with']) in conflicts:
+            return False
         return old is not None and cardfmt.patchable(old.body) is None and not card.get('_given_up')
-    return [{**o, 'repeats': {s: c for s, c in (o.get('repeats') or {}).items() if takes(c)}} for o in routed]
+    return [{**o, 'repeats': {s: c for s, c in (o.get('repeats') or {}).items() if takes(s, c)}} for o in routed]
 
 
 def _unaccepted_topics(root, state, base: str, upto_round: int) -> dict:
@@ -2510,11 +2503,6 @@ def review_prompt(job_id: str, *, amend: bool, focused: bool, retry: bool) -> st
     return text
 
 
-def split_review_prompt(job_id: str) -> str:
-    """The instructions of a split card's review."""
-    return _prompt('review_split.md', {'job_id': job_id})
-
-
 def merge_check_prompt(job_id: str) -> str:
     """The instructions of the merge check."""
     return _prompt_only('source_check.md').replace('{job_id}', job_id)
@@ -2614,9 +2602,6 @@ def _advance(root: Path, job_id: str, *, producer, reviewer, apply: bool = True)
         # the stages below read the answers of many slots at once: an error there parks the job
         with jobs.reading('merge_check'):
             handoffs = _source_check_stage(root, job_id, packet, settled, reviewer)
-        if not handoffs:
-            with jobs.reading('split'):
-                handoffs = _split_stage(root, job_id, packet, settled, producer, reviewer)
         if handoffs:
             state = jobs.update(root, job_id, status='awaiting_submission')
             return {**state, 'handoffs': handoffs}
@@ -2657,31 +2642,71 @@ def _merge_due(state: dict, routed: list[dict]) -> bool:
     return source_check.needed(routed) or (_merge_round(state) >= 0 and any(o['accepted'] for o in routed))
 
 
-def _rejudge_slot(number: int, slug: str) -> str:
-    """The slot where the chunk reviewer judges ``slug`` again after round ``number - 1`` of the merge check disputed it."""
-    return f'xr{number}-{slug}'
+def _rejudge_slot(number: int) -> str:
+    """Single batch slot where all disputed cards of round ``number - 1`` are re-judged together in one call."""
+    return f'xr{number}'
 
 
 def _is_rejudge(name) -> bool:
-    return isinstance(name, str) and re.fullmatch(r'xr[1-9]\d*-[a-z0-9][a-z0-9-]*', name) is not None
+    return isinstance(name, str) and re.fullmatch(r'xr[1-9]\d*', name) is not None
 
 
-#: The chunk reviewer's answer when it judges a disputed card again.
-REJUDGE_SCHEMA = {'type': 'object', 'required': ['slug', 'overlap', 'with', 'reason'],
-                  'properties': {'slug': {'type': 'string'}, 'overlap': {'type': 'string', 'enum': list(overlap.LEVELS)},
-                                 'with': {'type': 'array', 'items': {'type': 'string'}}, 'reason': {'type': 'string'}}}
+#: Batch re-judge schema: one call re-judges every disputed card of the source together.
+REJUDGE_SCHEMA = {
+    'type': 'object',
+    'required': ['items'],
+    'properties': {
+        'items': {
+            'type': 'array',
+            'items': {
+                'type': 'object',
+                'required': ['slug', 'overlap', 'with', 'reason'],
+                'properties': {
+                    'slug': {'type': 'string'},
+                    'overlap': {'type': 'string', 'enum': list(overlap.LEVELS)},
+                    'with': {'type': 'array', 'items': {'type': 'string'}},
+                    'reason': {'type': 'string'},
+                    'home': {'type': ['string', 'null']},
+                    'home_reason': {'type': ['string', 'null']},
+                },
+            },
+        },
+    },
+}
 
 
-@schemas.shape_checked(lambda: REJUDGE_SCHEMA, what='judgement again')
+@schemas.shape_checked(lambda: REJUDGE_SCHEMA, what='batch judgement again')
 def _validate_rejudge(frozen: dict, payload, existing_ids: set) -> dict:
-    if not isinstance(payload, dict) or payload.get('slug') != frozen['card']['slug']:
-        raise IngestAnswerError(f'the answer must judge {frozen["card"]["slug"]}')
-    problem = overlap.with_problem(payload.get('overlap'), payload.get('with') or [],
-                                   overlap.KnownIds(existing_ids, 'existing'))
-    if problem:
-        raise IngestAnswerError(f'{payload["slug"]}: {problem}')
-    if not isinstance(payload.get('reason'), str) or not payload['reason'].strip():
-        raise IngestAnswerError(f'{payload["slug"]}: give a concrete reason')
+    expected = [item['card']['slug'] for item in frozen['items']]
+    expected_set = set(expected)
+    items = payload.get('items') if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        raise IngestAnswerError('the answer must be {"items": [...]}')
+    seen: set[str] = set()
+    errors: list[str] = []
+    for i, row in enumerate(items):
+        if not isinstance(row, dict):
+            errors.append(f'items[{i}] must be an object')
+            continue
+        slug = row.get('slug')
+        if slug not in expected_set:
+            errors.append(f'items[{i}].slug {slug!r} is not in the disputed batch ({", ".join(expected)})')
+            continue
+        if slug in seen:
+            errors.append(f'items[{i}]: duplicate judgement for {slug}')
+            continue
+        seen.add(slug)
+        problem = overlap.with_problem(row.get('overlap'), row.get('with') or [],
+                                       overlap.KnownIds(existing_ids, 'existing'))
+        if problem:
+            errors.append(f'{slug}: {problem}')
+        if not isinstance(row.get('reason'), str) or not row['reason'].strip():
+            errors.append(f'{slug}: give a concrete reason')
+    missing = [s for s in expected if s not in seen]
+    if missing:
+        errors.append(f'missing re-judgement for disputed card(s): {", ".join(missing)}')
+    if errors:
+        raise IngestAnswerError('; '.join(errors))
     return payload
 
 
@@ -2692,15 +2717,11 @@ def _disputed(state: dict, slot: str) -> dict:
 
 
 def _source_check_stage(root: Path, job_id: str, packet: dict, settled: list[dict], executor) -> list:
-    """Run the merge check when it is due and not done, round after round; returns host hand-offs.
+    """Run the merge check when due, round after round; returns host hand-offs.
 
-    A round whose answer disputes cards of the patch set sends each of them
-    back to its chunk reviewer (a run of its own, :func:`_rejudge_slot`), then
-    runs again as a new round (``xc01.r1`` ...) that replaces the whole round
-    before, at most ``max_repair_rounds`` times; cards still disputed then stay
-    pending. An answer that fails validation is asked for again while the
-    repair budget lasts; after that the check is recorded as skipped and the
-    cards are written as the chunk reviews left them.
+    All cards disputed by a merge check round are sent back in **one batch**
+    (:func:`_rejudge_slot`, ``xr1``, ``xr2`` ...) rather than per-card calls, then
+    the next merge check round (``xc01.r1`` ...) runs.
     """
     from ..runner import AwaitingSubmission, call_executor
     rules = jobs.policy_of(packet)
@@ -2718,31 +2739,35 @@ def _source_check_stage(root: Path, job_id: str, packet: dict, settled: list[dic
             disputed = _disputed(state, slot)
             if not disputed or not _rounds_left(slot, 'reviewer', rules, n):
                 return []
-            for slug in sorted(disputed):
-                rj = _rejudge_slot(n + 1, slug)
-                while True:  # asked again while its budget lasts; past it the card waits for the owner (_routed)
-                    rinfo = (state.get('chunks') or {}).get(rj) or {}
-                    if rinfo.get('review') or rinfo.get('given_up'):
-                        break
-                    if not rinfo.get('candidate'):
-                        jobs.put_program_candidate(root, job_id, rj, _rejudge_input(root, state, packet, routed,
-                                                                                     slug, disputed[slug]))
-                        _mark_slot(root, job_id, rj, dispute=disputed[slug])
-                        state = jobs.load(root, job_id)
-                        rinfo = state['chunks'][rj]
-                    text = _prompt('review_dispute.md', state)
-                    if rinfo.get('last_review_error'):
-                        text += ('\n## Your previous answer was rejected by the validator\n\n'
-                                 + rinfo['last_review_error'] + '\n')
-                    try:
-                        call_executor(root, job_id, executor, role='reviewer', step='review', prompt_text=text,
-                                      packet=jobs.artifact(root, state, 'candidate', rj),
-                                      output_schema=REJUDGE_SCHEMA, chunk=rj)
-                    except AwaitingSubmission as waiting:
-                        return [{**waiting.handoff, 'chunk': rj, 'step': 'dispute'}]
-                    except ExecutorFailure as failure:
-                        _failed_answer(root, job_id, rj, 'reviewer', failure)
+            rj = _rejudge_slot(n + 1)
+            while True:
+                rinfo = (state.get('chunks') or {}).get(rj) or {}
+                if rinfo.get('review') or rinfo.get('given_up'):
+                    break
+                if not rinfo.get('candidate'):
+                    batch_input = _rejudge_input(root, state, packet, routed, disputed)
+                    jobs.put_program_candidate(root, job_id, rj, batch_input)
+                    floor_note = (
+                        'single_disputed_card_in_source'
+                        if len(disputed) == 1
+                        else f'batched_{len(disputed)}_disputed_cards'
+                    )
+                    _mark_slot(root, job_id, rj, disputes=dict(disputed), call_floor=floor_note)
                     state = jobs.load(root, job_id)
+                    rinfo = state['chunks'][rj]
+                text = _prompt('review_dispute.md', state)
+                if rinfo.get('last_review_error'):
+                    text += ('\n## Your previous answer was rejected by the validator\n\n'
+                             + rinfo['last_review_error'] + '\n')
+                try:
+                    call_executor(root, job_id, executor, role='reviewer', step='review', prompt_text=text,
+                                  packet=jobs.artifact(root, state, 'candidate', rj),
+                                  output_schema=REJUDGE_SCHEMA, chunk=rj)
+                except AwaitingSubmission as waiting:
+                    return [{**waiting.handoff, 'chunk': rj, 'step': 'dispute'}]
+                except ExecutorFailure as failure:
+                    _failed_answer(root, job_id, rj, 'reviewer', failure)
+                state = jobs.load(root, job_id)
             slot = source_check.round_slot(n + 1)
             info = {}
             routed = _for_merge(root, packet, _routed(state, settled, _vault_domains(root)))
@@ -2765,265 +2790,69 @@ def _source_check_stage(root: Path, job_id: str, packet: dict, settled: list[dic
             _failed_answer(root, job_id, slot, 'reviewer', failure)
 
 
-def _rejudge_input(root: Path, state: dict, packet: dict, routed: list[dict], slug: str, reason: str) -> dict:
-    """What the chunk reviewer judges a disputed card on: the card, its chunk, the dispute, the existing cards."""
+def _rejudge_input(root: Path, state: dict, packet: dict, routed: list[dict], disputed: dict[str, str]) -> dict:
+    """Batch packet for re-judging all disputed cards of one source together with deduplicated candidate views."""
     from ..runner import withhold_reasons
-    chunk, card = next((o['chunk'], c) for o in routed for s, c in (o.get('repeats') or {}).items() if s == slug)
+    withhold = jobs.policy_of(packet).withhold_producer_reasons
     snapshot = read_snapshot(root)
-    near, near_cards = _review_candidates(root, snapshot, packet, [card])
-    shown = {k: v for k, v in card.items() if not k.startswith('_')}
-    return {'card': withhold_reasons(shown) if jobs.policy_of(packet).withhold_producer_reasons else shown,
-            'chunk': {'id': chunk, 'text': _chunk_text(packet, chunk)}, 'dispute': reason,
+    by_slug = {s: (o['chunk'], c) for o in routed for s, c in (o.get('repeats') or {}).items()}
+    disputed_cards = [by_slug[s][1] for s in sorted(disputed) if s in by_slug]
+    near, near_cards = _review_candidates(root, snapshot, packet, disputed_cards)
+    items = []
+    for slug in sorted(disputed):
+        chunk, card = by_slug[slug]
+        shown = {k: v for k, v in card.items() if not k.startswith('_')}
+        items.append({
+            'card': withhold_reasons(shown) if withhold else shown,
+            'chunk': {'id': chunk, 'text': _chunk_text(packet, chunk)},
+            'dispute': disputed[slug],
             'level': {'overlap': 'extends', 'with': [card['_with']]},
-            'candidates': near, 'candidate_cards': near_cards}
+            'candidates': list(near.get(slug) or []),
+        })
+    return {'items': items, 'candidates': near, 'candidate_cards': near_cards}
 
 
-# --------------------------------------------------------------------------
-# Split slots (see split): an extends card whose existing card cannot take its patch
-# --------------------------------------------------------------------------
-def _split_item(state: dict, slot: str) -> dict:
-    base = _base(slot)
-    return next(i for i in state.get('split_plan') or [] if i['slot'] == base)
-
-
-def _patch_fits(old, patch: dict) -> tuple[str | None, list, list]:
+def _patch_fits(old, patch: dict, *, offered_flashcards: list | None = None) -> tuple[str | None, list, list]:
     """``(why it does not fit or None, propositions to add, review cards to add)`` for a patch to existing card ``old``.
 
-    Only a repeat of what the card (or the patch) holds is left out (:func:`source_check.repeat`: a proposition in
-    the same words once spaces are put right, a review card whose question and answer both are); what the
-    comparison only finds the same went back to the merge check at validation (decision D-21).
+    There is no hard proposition or flashcard cap during merge. Propositions skip repeats via
+    :func:`source_check.repeat`; review cards append wholesale (skipping only verbatim identical ``q::a`` lines).
     """
     problem = cardfmt.patchable(old.body)
     if problem:
         return problem, [], []
-    props, flashcards = cardfmt.propositions_of(old.body), cardfmt.flashcards_of(old.body)
+    props = cardfmt.propositions_of(old.body) or []
+    flashcards = cardfmt.flashcards_of(old.body) or []
     replaced = {int(r['proposition'][1:]): r['by'] for r in patch.get('replace') or []}
-    have = [replaced.get(n, p) for n, p in enumerate(props, 1)]  # the card once replaced: a proposition swapped out
-    # is no longer there to hold a carried one
-    try:
-        flashcards, _ = source_check.swap_flashcards(flashcards, patch.get('flashcard_replace') or [])  # D-26
-    except ValueError as exc:
-        return str(exc), [], []
+    have = [replaced.get(n, p) for n, p in enumerate(props, 1)]
     add = []
     for text in patch.get('propositions') or []:
         if not any(source_check.repeat(text, x) for x in have + add):
             add.append(text)
+    def _norm_fc(x: dict) -> tuple[str, str]:
+        return ' '.join(cardfmt._one_line(x.get('q', '')).split()), ' '.join(cardfmt._one_line(x.get('a', '')).split())
+
+    existing_lines = {
+        f'{q}::{a}' for x in flashcards if isinstance(x, dict)
+        for q, a in [_norm_fc(x)] if q and a
+    }
     add_f = []
-    for f in patch.get('flashcards') or []:
-        if not any(source_check.repeat(f, x) for x in flashcards + add_f):
-            add_f.append(f)
-    if len(props) + len(add) > source_check.MAX_PROPOSITIONS or len(flashcards) + len(add_f) > source_check.MAX_FLASHCARDS:
-        return 'too_large', add, add_f
+    fc_pool = list(patch.get('flashcards') or []) + list(offered_flashcards or [])
+    for f in fc_pool:
+        if not isinstance(f, dict):
+            continue
+        q, a = _norm_fc(f)
+        line = f'{q}::{a}'
+        if not q or not a or line in existing_lines:
+            continue
+        existing_lines.add(line)
+        add_f.append({'q': q, 'a': a})
     return None, add, add_f
-
-
-def _split_plan(root: Path, job_id: str, packet: dict, settled: list[dict]) -> list[dict]:
-    """The split slots of the job, fixed in its state the first time they are needed.
-
-    One per card of the patch set whose existing card's patch would go past 12
-    propositions or 8 review cards. A card whose propositions the existing card all
-    says (``already``) opens none: when it carries nothing more it is covered, and when
-    it carries only review cards they go into the existing card as a patch of their
-    own (``split_qa_only``, by existing card), held when they would take it past 8.
-    """
-    state = jobs.load(root, job_id)
-    if state.get('split_plan') is not None:
-        return state['split_plan']
-    checked, report = _checked(root, state, packet, settled)
-    patches = (report or {}).get('patches') or {}
-    disputed = set((report or {}).get('disputes') or {})
-    snapshot = read_snapshot(root)
-    plan, covered, qa_only = [], [], {}
-    frozen = jobs.artifact(root, state, 'candidate', report['round']) if (report or {}).get('round') else {}
-    source_cards = {c['slug']: c for c in frozen.get('cards') or []}
-    merged_into = (report or {}).get('merged_into') or {}
-    for o in checked:
-        for slug, card in (o.get('repeats') or {}).items():
-            target = card['_with']
-            old = snapshot.cards.get(target)
-            if slug in disputed or target not in patches or old is None or not _merging(packet) or \
-                    card.get('_given_up'):
-                continue
-            problem, _, _ = _patch_fits(old, patches[target])
-            if problem != 'too_large':
-                continue
-            # D-22: each slot gets what its own card adds; a card the existing card holds all of gets none
-            own = _own_carry(card, patches[target], [source_cards[s] for s, into in merged_into.items()
-                                                     if into == slug and s in source_cards])
-            if not any(own.get(k) for k in ('propositions', 'flashcards', 'replace')):
-                covered.append(slug)
-                continue
-            if not own.get('propositions') and not own.get('replace'):  # only review cards left (D-24): no slot
-                row = qa_only.setdefault(target, {'cards': [], 'flashcards': [], 'already': []})
-                row['cards'].append(slug)
-                row['flashcards'] += own.get('flashcards') or []
-                row['already'] += own.get('already') or []
-                continue
-            plan.append({'slot': split.slot_name(len(plan) + 1), 'slug': slug, 'chunk': o['chunk'], 'with': target,
-                         'existing_propositions': cardfmt.propositions_of(old.body),
-                         'place': {'domain': old.domain, 'pillar': old.fm.get('pillar'), 'topic': old.fm.get('topic')},
-                         'carry': own,
-                         'card': {k: v for k, v in card.items() if not k.startswith('_')}})
-    kept = {s: c for o in checked for s, c in o['accepted'].items()}
-    for o in checked:  # a card of this source that would make the card it extends too large (decision D-15)
-        for slug, card in (o.get('split_merges') or {}).items():
-            into = kept[card['_with']]
-            shown = {'id': card['_with'], 'title': into['title'], 'essence': into.get('essence'),
-                     'propositions': list(into.get('propositions') or []),
-                     'flashcards': list(into.get('flashcards') or [])}
-            plan.append({'slot': split.slot_name(len(plan) + 1), 'slug': slug, 'chunk': o['chunk'],
-                         'with': card['_with'], 'of_source': True, 'existing_card': shown,
-                         'existing_propositions': shown['propositions'],
-                         'place': {'domain': into['domain'], 'pillar': into['pillar'], 'topic': into['topic']},
-                         'carry': card['_carry'], 'card': {k: v for k, v in card.items() if not k.startswith('_')}})
-    jobs._internal_update(root, job_id, split_plan=plan, split_covered=covered, split_qa_only=qa_only)
-    return plan
 
 
 def _merging(packet: dict) -> bool:
     """Whether this job adds what an ``extends`` card holds to its existing card (``[ingest] merge_into_existing``)."""
     return bool(_frozen(packet, 'merge_into_existing'))
-
-
-def split_outcome(root: Path, state: dict, packet: dict, item: dict) -> dict:
-    """``{"settled", "next", "card", "pending"}`` of one split slot, its rounds like a chunk's."""
-    base = item['slot']
-    slots = _slots(state, base)
-    info0 = (state.get('chunks') or {}).get(base) or {}
-    rules = jobs.policy_of(packet)
-    used = len(slots) - 1
-    if not slots or not slots[0][1].get('candidate'):
-        if not _retries_left(info0, rules):
-            return {'settled': True, 'next': None, 'card': None,
-                    'pending': f'the split card failed validation {_refusals(info0, ANSWER_ROLES[0])} times: '
-                               f'{str(info0.get("last_validation_error") or "")[:500]}'}
-        return {'settled': False, 'next': ('produce', base), 'card': None, 'pending': None}
-    last = None
-    for slot, info in slots:
-        if not info.get('candidate'):
-            if _retries_left(info, rules):
-                return {'settled': False, 'next': ('repair', slot), 'card': None, 'pending': None}
-            break
-        if not info.get('review'):
-            if _retries_left(info, rules, answer_role(slot, 'reviewer')):
-                return {'settled': False, 'next': ('review', slot), 'card': None, 'pending': None}
-            return {'settled': True, 'next': None, 'card': None, 'pending': info.get('given_up')}
-        review = jobs.require_independent_review(root, state, slot)
-        last = (slot, review)
-        if review['decision'] == 'accept':
-            card = jobs.artifact(root, state, 'candidate', slot)['card']
-            return {'settled': True, 'next': None, 'card': {**card, '_slot': slot}, 'pending': None}
-    if last and _rounds_left(base, 'producer', rules, used) and len(slots) == sum(1 for _, i in slots
-                                                                                 if i.get('review')):
-        return {'settled': False, 'next': ('repair', _slot_name(base, len(slots))), 'card': None, 'pending': None}
-    return {'settled': True, 'next': None, 'card': None,
-            'pending': f'the split card was not accepted: {(last[1] if last else {}).get("reason", "")}'}
-
-
-def _split_siblings(root: Path, state: dict, item: dict) -> list[tuple[str, list]]:
-    """``[(slug, propositions)]`` of the latest card of every other split slot of the same existing card (D-22)."""
-    out = []
-    for other in state.get('split_plan') or []:
-        if other['with'] != item['with'] or other['slot'] == item['slot']:
-            continue
-        written = [s for s, info in _slots(state, other['slot']) if info.get('candidate')]
-        if written:
-            card = jobs.artifact(root, state, 'candidate', written[-1]).get('card') or {}
-            out.append((card.get('slug') or other['slug'], list(card.get('propositions') or [])))
-    return out
-
-
-def _own_carry(card: dict, patch: dict, merged: list[dict]) -> dict:
-    """What of ``patch`` comes from ``card`` and the cards of the source merged into it (D-22): each split slot
-    rewrites only its own card's additions."""
-    props = set(card.get('propositions') or []) | {p for m in merged for p in m.get('propositions') or []}
-    qa = {(f.get('q'), f.get('a')) for c in [card, *merged] for f in c.get('flashcards') or []}
-    out = {'propositions': [p for p in patch.get('propositions') or [] if p in props],
-           'flashcards': [f for f in patch.get('flashcards') or [] if (f.get('q'), f.get('a')) in qa],
-           'replace': [r for r in patch.get('replace') or [] if r.get('by') in props],
-           'already': [a for a in patch.get('already') or [] if a.get('text') in props]}
-    return {k: v for k, v in out.items() if v}
-
-
-def _split_turned(root: Path, job_id: str, kind: str = 'note') -> list[dict]:
-    """The split cards the program sent back after their review accepted them, every round: for a blocking note
-    (``kind`` note, D-18 3), or for a proposition the existing card says (``kind`` matches, D-22)."""
-    state = jobs.load(root, job_id)
-    out = []
-    for slot, info in sorted((state.get('chunks') or {}).items()):
-        if not split.is_slot(_base(slot)) or not info.get('review'):
-            continue
-        turned = jobs.artifact(root, state, 'review', slot).get('turned') or {}
-        if not turned.get(kind):
-            continue
-        item = _split_item(state, slot)
-        row = {'chunk': item['chunk'], 'slot': slot, 'round': _round(slot), 'slug': item['slug']}
-        out.append({**row, 'category': turned['note']['category'], 'note': turned['note']['text']} if kind == 'note'
-                   else {**row, 'with': item['with'], 'matches': [list(m) for m in turned['matches']]})
-    return out
-
-
-def _split_stage(root: Path, job_id: str, packet: dict, settled: list[dict], producer, reviewer,
-                 only: str | None = None, role: str | None = None) -> list:
-    """Run every split slot's step that can run now; returns host hand-offs."""
-    from ..runner import AwaitingSubmission, call_executor
-    handoffs, handed = [], set()
-    while True:
-        state = jobs.load(root, job_id)
-        todo = [(i, split_outcome(root, state, packet, i)) for i in _split_plan(root, job_id, packet, settled)]
-        todo = [(i, o) for i, o in todo if not o['settled'] and i['slot'] not in handed
-                and (only is None or _base(only) == i['slot'])
-                and (role is None or (o['next'][0] == 'review') == (role == 'reviewer'))]
-        if not todo:
-            return handoffs
-        item, out = todo[0]
-        kind, slot = out['next']
-        snapshot = read_snapshot(root)
-        # the card it extends: an existing card, or a card of this source (not written yet: its fields)
-        existing = item['existing_card'] if item.get('of_source') else \
-            cardfmt.view(snapshot.cards[item['with']], 'body' if kind != 'review' else 'full')
-        shown = {'existing_card': existing,
-                 'chunk': {'id': item['chunk'], 'text': _chunk_text(packet, item['chunk'])},
-                 **_note_part(root, state, packet, item['chunk']),
-                 **_relation_views(packet['catalog'], [item['place']['domain']])}
-        try:
-            if kind == 'review':
-                from ..runner import withhold_reasons
-                text = split_review_prompt(state['job_id'])
-                feedback = ((state.get('chunks') or {}).get(slot) or {}).get('last_review_error')
-                if feedback:
-                    text += '\n## Your previous answer was rejected by the validator\n\n' + feedback + '\n'
-                with jobs.reading('review_packet', (slot, 'producer')):
-                    cand = jobs.artifact(root, state, 'candidate', slot)
-                    body = {**shown, 'card': withhold_reasons(cand['card']), **_program_view(root, state, slot, cand),
-                            'other_chunks_cards': _other_cards(root, state, packet, item['chunk'],
-                                                               named_titles([cand['card']]))}
-                try:
-                    call_executor(root, job_id, reviewer, role='reviewer', step='review', prompt_text=text,
-                                  packet=body, output_schema=split.REVIEW_SCHEMA, chunk=slot)
-                except ExecutorFailure as failure:
-                    _failed_answer(root, job_id, slot, 'reviewer', failure)
-            else:
-                body = {**shown, 'card': item['card'], 'carry': item['carry'],
-                        'other_chunks_cards': _other_cards(root, state, packet, item['chunk'],
-                                                           named_titles([item['card']]))}
-                if kind == 'repair':
-                    prev = _slot_name(item['slot'], _round(slot) - 1)
-                    with jobs.reading('produce_packet', (prev, 'reviewer')):  # the last round's card and review
-                        body.update(previous_candidate=jobs.as_given(jobs.artifact(root, state, 'candidate', prev)),
-                                    review_findings=jobs.artifact(root, state, 'review', prev))
-                text = _prompt('split_card.md', state)
-                feedback = ((state.get('chunks') or {}).get(slot) or {}).get('last_validation_error')
-                if feedback:
-                    text += '\n## Your previous answer was rejected by the validator\n\n' + feedback + '\n'
-                try:
-                    call_executor(root, job_id, producer, role='producer', step=kind, prompt_text=text, packet=body,
-                                  output_schema=split.CARD_SCHEMA, chunk=slot)
-                except ExecutorFailure as failure:
-                    _failed_answer(root, job_id, slot, 'producer', failure)
-        except AwaitingSubmission as waiting:
-            handoffs.append({**waiting.handoff, 'chunk': slot, 'step': 'split'})
-            handed.add(item['slot'])
 
 
 #: The view each route's candidates get in the merge check's packet (it only adds links).
@@ -3296,6 +3125,300 @@ def apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> dic
         return _apply_job(root, job_id, settled)
 
 
+def _apply_registry_relocations(registry_notes: list, updates: dict) -> None:
+    """Update ``notes_registry.json`` rows in place for canonical cards relocated atomically during ingest."""
+    for note in registry_notes:
+        if isinstance(note, dict) and note.get('id') in updates:
+            upd = updates[note['id']]
+            note['path'] = upd['path']
+            note['domain'] = upd['domain']
+            note['pillar'] = upd['pillar']
+            if upd.get('topic') is None:
+                note.pop('topic', None)
+            else:
+                note['topic'] = upd['topic']
+
+
+def _norm_tokens(text: str) -> set[str]:
+    norm = ' '.join(str(text or '').lower().split())
+    return set(re.findall(r'[\w\u4e00-\u9fff]+', norm))
+
+
+def _attribute_patch_to_slugs(
+    slugs: list[str],
+    repeat_cards: dict,
+    fix,
+    add: list[str],
+    swaps: dict[int, str],
+    add_f: list[dict],
+) -> dict[str, tuple[list[str], dict[int, str], list[dict]]]:
+    """Partition combined ``add`` propositions, ``swaps``, and ``add_f`` flashcards across ``slugs``."""
+    if len(slugs) <= 1:
+        lead = slugs[0]
+        return {lead: (list(add), dict(swaps), list(add_f))}
+
+    prop_texts: dict[str, list[str]] = {}
+    prop_tokens: dict[str, list[set[str]]] = {}
+    fc_pairs: dict[str, list[tuple[str, str]]] = {}
+    fc_tokens: dict[str, list[set[str]]] = {}
+    for s in slugs:
+        c = repeat_cards[s]
+        p_list = [' '.join(fix(p).split()) for p in (c.get('propositions') or [])]
+        prop_texts[s] = p_list
+        prop_tokens[s] = [_norm_tokens(p) for p in p_list]
+        f_list = []
+        ft_list = []
+        for fc in (c.get('flashcards') or []):
+            if isinstance(fc, dict):
+                rf = _relinked_qa(fc, fix)
+                q = ' '.join(str(rf.get('q') or '').split())
+                a = ' '.join(str(rf.get('a') or '').split())
+                f_list.append((q, a))
+                ft_list.append(_norm_tokens(f'{q} {a}'))
+        fc_pairs[s] = f_list
+        fc_tokens[s] = ft_list
+
+    def _pick_for_prop(text: str) -> str:
+        norm = ' '.join(str(text or '').split())
+        for s in slugs:
+            if norm in prop_texts[s]:
+                return s
+        toks = _norm_tokens(norm)
+        best_s, best_score = slugs[0], 0.0
+        for s in slugs:
+            for cand in prop_tokens[s]:
+                if not cand or not toks:
+                    continue
+                score = len(toks & cand) / max(1, len(toks | cand))
+                if score > best_score:
+                    best_s, best_score = s, score
+        return best_s
+
+    def _pick_for_fc(fc: dict) -> str:
+        q = ' '.join(str(fc.get('q') or '').split())
+        a = ' '.join(str(fc.get('a') or '').split())
+        for s in slugs:
+            if (q, a) in fc_pairs[s]:
+                return s
+        for s in slugs:
+            if any(pq == q for pq, _ in fc_pairs[s]):
+                return s
+        toks = _norm_tokens(f'{q} {a}')
+        best_s, best_score = slugs[0], 0.0
+        for s in slugs:
+            for cand in fc_tokens[s]:
+                if not cand or not toks:
+                    continue
+                score = len(toks & cand) / max(1, len(toks | cand))
+                if score > best_score:
+                    best_s, best_score = s, score
+        return best_s
+
+    add_by: dict[str, list[str]] = {s: [] for s in slugs}
+    swaps_by: dict[str, dict[int, str]] = {s: {} for s in slugs}
+    fcs_by: dict[str, list[dict]] = {s: [] for s in slugs}
+    for p in add:
+        add_by[_pick_for_prop(p)].append(p)
+    for n, by in swaps.items():
+        swaps_by[_pick_for_prop(by)][n] = by
+    for fc in add_f:
+        fcs_by[_pick_for_fc(fc)].append(fc)
+    return {s: (add_by[s], swaps_by[s], fcs_by[s]) for s in slugs}
+
+
+def _strip_self_pointers(rows: list[dict], final_cards: dict) -> tuple[list[dict], list[dict]]:
+    """Drop pointers whose target card now resides in the pointer's own domain (prevents I3_pointer_self)."""
+    clean: list[dict] = []
+    removed: list[dict] = []
+    for row in rows:
+        r_dom = row.get('domain')
+        r_into = row.get('into')
+        target_card = final_cards.get(r_into) if isinstance(r_into, str) else None
+        if target_card is not None and target_card.domain == r_dom:
+            removed.append({'domain': r_dom, 'pillar': row.get('pillar'), 'into': r_into})
+            continue
+        clean.append(row)
+    return clean, removed
+
+
+def _stage_same_home_relocation(
+    root: Path,
+    snapshot,
+    lay,
+    cid: str,
+    canonical,
+    place: dict,
+    changes: list[Change],
+    updated: dict,
+    relocated_registry_updates: dict,
+    relocated_log_moves: list[dict],
+) -> tuple[str, str | None, str | None]:
+    """Relocate ``canonical`` to ``place`` for a cross-domain ``same`` decision with ``home == new_domain``."""
+    from .. import placement as placement_mod
+    dest_domain = place['domain']
+    dest_pillar = place['pillar']
+    dest_topic = place.get('topic')
+    dest_pillars = pillars_of(snapshot, dest_domain)
+    if dest_pillar not in dest_pillars:
+        raise Conflict(f'{cid}: home relocation target pillar {dest_pillar!r} is not in domain {dest_domain!r} taxonomy')
+    old_domain = canonical.domain
+    old_pillar = canonical.fm.get('pillar')
+    old_topic = levels.stored_topic(old_pillar, canonical.fm.get('topic'))
+    mv = placement_mod.Move(
+        card_id=cid, to_domain=dest_domain, to_pillar=dest_pillar, to_topic=dest_topic,
+    )
+    new_raw, new_fm, new_body = placement_mod._relocated_card_bytes(
+        canonical, mv, dest_pillars, only_placement_lines=False,
+    )
+    new_path = lay.card_path(dest_domain, canonical.path.rsplit('/', 1)[1])
+    if read_bytes(root, new_path) is not None:
+        raise Conflict(f'Move target exists already: {new_path}')
+    orig_card = snapshot.cards[cid]
+    changes[:] = [c for c in changes if c.relative_path != canonical.path]
+    changes.append(Change(new_path, None, new_raw))
+    if canonical.path == orig_card.path:
+        changes.append(Change(orig_card.path, orig_card.sha256, None))
+    stored_dest_topic = levels.stored_topic(dest_pillar, dest_topic)
+    relocated_registry_updates[cid] = {
+        'path': new_path,
+        'domain': dest_domain,
+        'pillar': dest_pillar,
+        'topic': stored_dest_topic,
+    }
+    relocated_log_moves.append({
+        'card_id': cid,
+        'from_domain': old_domain,
+        'from_pillar': old_pillar,
+        'to_domain': dest_domain,
+        'to_pillar': dest_pillar,
+        'to_topic': stored_dest_topic,
+    })
+    updated[cid] = replace(
+        canonical,
+        path=new_path,
+        domain=dest_domain,
+        raw=new_raw,
+        fm=with_topic(new_fm, dest_pillars),
+        body=new_body,
+        sha256=digest(new_raw),
+    )
+    return old_domain, old_pillar, old_topic
+
+
+def _source_domain_backpointers(
+    snapshot,
+    owner_place: dict,
+    produced: list[dict],
+    merged_into_existing: list[dict],
+    final_cards: dict,
+    pointer_rows: list[dict],
+    new_rows: list[dict],
+    now: str,
+    job_id: str,
+) -> tuple[list[dict], list[dict]]:
+    """Mount clean pointers in ``owner_place['domain']`` for cards produced or merged into another domain."""
+    from .. import pointers as pointer_store
+    source_domain = owner_place.get('domain')
+    if not isinstance(source_domain, str) or source_domain not in (snapshot.catalog.get('domains') or {}):
+        return [], []
+    src_pillars = pillars_of(snapshot, source_domain)
+    if not src_pillars:
+        return [], []
+
+    # Collect every target card written or merged by this job whose final home is outside source_domain
+    targets: list[tuple[str, str | None]] = []
+    seen_targets: set[str] = set()
+    for p in produced:
+        cid = p.get('id')
+        card = final_cards.get(cid) if isinstance(cid, str) else None
+        if card is not None and card.domain != source_domain and cid not in seen_targets:
+            seen_targets.add(cid)
+            targets.append((cid, None))
+    for m in merged_into_existing:
+        cid = m.get('id')
+        card = final_cards.get(cid) if isinstance(cid, str) else None
+        if card is not None and card.domain != source_domain and cid not in seen_targets:
+            seen_targets.add(cid)
+            targets.append((cid, m.get('merge_id')))
+    if not targets:
+        return [], []
+
+    # Pick mounting pillar in source_domain by priority:
+    # 1. Explicit owner_place['pillar'] if valid;
+    # 2. Most frequent valid pillar among cards this job placed/merged in source_domain;
+    # 3. Most frequent valid pillar of source_domain relation targets of cross-routed cards, else first pillar.
+    pillar_order = {name: idx for idx, name in enumerate(src_pillars)}
+    chosen_topic: str | None = None
+    explicit_pil = owner_place.get('pillar')
+    if isinstance(explicit_pil, str) and explicit_pil in src_pillars:
+        src_pillar = explicit_pil
+        explicit_top = owner_place.get('topic')
+        if isinstance(explicit_top, str) and explicit_top in (src_pillars[src_pillar].get('topics') or ()):
+            chosen_topic = explicit_top
+    else:
+        job_pil_counts: dict[str, int] = {}
+        job_top_counts: dict[tuple[str, str], int] = {}
+        for cid in [p.get('id') for p in produced] + [m.get('id') for m in merged_into_existing]:
+            card = final_cards.get(cid) if isinstance(cid, str) else None
+            if card is None or card.domain != source_domain:
+                continue
+            pil = card.fm.get('pillar')
+            if isinstance(pil, str) and pil in src_pillars:
+                job_pil_counts[pil] = job_pil_counts.get(pil, 0) + 1
+                top = card.fm.get('topic')
+                if isinstance(top, str) and top in (src_pillars[pil].get('topics') or ()):
+                    job_top_counts[(pil, top)] = job_top_counts.get((pil, top), 0) + 1
+        if job_pil_counts:
+            src_pillar = min(job_pil_counts, key=lambda name: (-job_pil_counts[name], pillar_order.get(name, 999), name))
+            matching_tops = {top: cnt for (pil, top), cnt in job_top_counts.items() if pil == src_pillar}
+            if matching_tops:
+                chosen_topic = min(matching_tops, key=lambda t: (-matching_tops[t], t))
+        else:
+            rel_pil_counts: dict[str, int] = {}
+            for cid, _ in targets:
+                card = final_cards.get(cid)
+                if card is None:
+                    continue
+                for rel in card.fm.get('relations') or ():
+                    tgt = rel.get('target') if isinstance(rel, dict) else None
+                    tcard = final_cards.get(tgt) if isinstance(tgt, str) else None
+                    if tcard is not None and tcard.domain == source_domain:
+                        pil = tcard.fm.get('pillar')
+                        if isinstance(pil, str) and pil in src_pillars:
+                            rel_pil_counts[pil] = rel_pil_counts.get(pil, 0) + 1
+            if rel_pil_counts:
+                src_pillar = min(rel_pil_counts, key=lambda name: (-rel_pil_counts[name], pillar_order.get(name, 999), name))
+            else:
+                src_pillar = next(iter(src_pillars))
+
+    if levels.is_flat(src_pillars[src_pillar]):
+        src_topic = None
+    else:
+        valid_tops = list(src_pillars[src_pillar].get('topics') or ())
+        src_topic = chosen_topic if chosen_topic in valid_tops else (valid_tops[0] if valid_tops else None)
+
+    already_pointed = {
+        r.get('into') for r in (*pointer_rows, *new_rows)
+        if isinstance(r, dict) and r.get('kind') == pointer_store.POINTER and r.get('domain') == source_domain
+    }
+    extra_rows: list[dict] = []
+    extra_written: list[dict] = []
+    for cid, mid in targets:
+        if cid in already_pointed:
+            continue
+        already_pointed.add(cid)
+        extra_rows.append(pointer_store.make_row(
+            source_domain, src_pillar, cid, at=now, job_id=job_id, merge_id=mid, topic=src_topic,
+        ))
+        extra_written.append({
+            'slug': None, 'into': cid, 'domain': source_domain, 'pillar': src_pillar,
+            'by': 'source_domain_backpointer',
+            **({'merge_id': mid} if mid else {}),
+            'reason': f'routed from source domain {source_domain} into {final_cards[cid].domain}',
+        })
+    return extra_rows, extra_written
+
+
 def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> dict:
     from ..moc import build_mocs
     from ..projections import current_day, entry_projection, planned_paths
@@ -3341,19 +3464,49 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     outcomes = {**outcomes, **_fate_outcomes(entries, chunks_settled, fates, ran, _vault_domains(root))}
     recorded_fates = {s: e['data'] for s, e in decisions.values(entries, 'outcome.program').items() if s in fates}
     accepted = [(o['chunk'], s, _final_card(entries, s, c)) for o in settled for s, c in o['accepted'].items()]
-    accepted += [(o['chunk'], s, {**_final_card(entries, s, c), '_not_merged': fates[s]['reason']})
+    accepted += [(o['chunk'], s, {**_final_card(entries, s, c), '_not_merged': fates[s]['reason'],
+                                  **({'_conflict': True} if fates[s].get('conflict') else {})})
                  for o in settled for s, c in o.get('repeats', {}).items()
-                 if fates[s]['how'] in ('written', 'bridge')]
-    accepted += [(f['chunk'], f['card']['slug'], {**_final_card(entries, f['card']['slug'], f['card']),
-                                                  '_split_of': f['target'], '_from': s})
-                 for s, f in fates.items() if f['how'] == 'split']
+                 if fates[s]['how'] == 'written']
+    # Hard mutual exclusion between factual conflicts and same-drop/pointer: never drop or pointer-only a card
+    # that conflicts with its target; write it as an independent needs-review card so conflicts.jsonl gets a real id.
+    conflict_pairs = _conflict_pairs(settled)
+    if conflict_pairs:
+        chunk_cards_by_slug = {s: c for o in chunks_settled for s, c in (o.get('accepted') or {}).items()}
+        rescued_slugs: set[str] = set()
+        cleaned_settled = []
+        for o in settled:
+            kept_dups = []
+            for d in o.get('duplicates') or []:
+                slug_c = d.get('slug')
+                w_list = d.get('with') or []
+                hit = next((w for w in w_list if isinstance(slug_c, str) and (slug_c, w) in conflict_pairs), None)
+                if hit is not None and (d.get('by') == 'reviewer' or d.get('how') == 'point') \
+                        and slug_c in chunk_cards_by_slug and slug_c not in rescued_slugs:
+                    rescued_slugs.add(slug_c)
+                    reason_c = f'factual conflict with {hit}; cannot drop or point conflicting card'
+                    decisions.record(
+                        entries, 'outcome.program', slug_c,
+                        {'outcome': 'write', 'how': 'written', 'target': hit, 'chunk': o['chunk'], 'reason': reason_c},
+                        role='program', slot='write',
+                    )
+                    outcomes[slug_c] = 'write'
+                    accepted.append((
+                        o['chunk'], slug_c,
+                        {**_final_card(entries, slug_c, chunk_cards_by_slug[slug_c]),
+                         '_with': hit, '_reason': reason_c, '_not_merged': reason_c, '_conflict': True},
+                    ))
+                    continue
+                kept_dups.append(d)
+            cleaned_settled.append({**o, 'duplicates': kept_dups})
+        settled = cleaned_settled
     pending = [p for o in settled for p in o['pending']]
-    held = {x: c for o in settled for x, c in [*o.get('repeats', {}).items(), *o.get('split_merges', {}).items()]}
+    held = {x: c for o in settled for x, c in o.get('repeats', {}).items()}
     pending += [{'slug': s, 'title': held[s]['title'], 'chunk': r['chunk'], 'reason': r.get('reason')}
                 for s, r in sorted(recorded_fates.items()) if r['how'] == 'pending']
-    # a link to a card that went into its existing card goes there; to one rewritten as a split card, to that card
-    into_existing = {s: f['target'] for s, f in fates.items() if f['how'] in ('patched', 'covered')}  # links to it go there
-    alias = {s: f['card']['slug'] for s, f in fates.items() if f['how'] == 'split'}
+    # a link to a card that went into its existing card goes there
+    into_existing = {s: f['target'] for s, f in fates.items() if f['how'] in ('patched', 'covered')}
+    alias: dict[str, str] = {}
     if not jobs._bindings(state):
         return jobs.update(root, job_id, status='failed', error={
             'code': 'NO_REVIEWED_CANDIDATE', 'pending': pending,
@@ -3553,17 +3706,20 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     for slug, fate in fates.items():
         if fate['how'] == 'patched':
             by_target.setdefault(fate['target'], []).append(slug)
+    repeat_cards = {s: _final_card(entries, s, c) for o in settled for s, c in o.get('repeats', {}).items()}
+    relink_fix_by_target: dict = {}
     for target, slugs in sorted(by_target.items()):
-        # the patch an existing card takes is relinked once, here, and what it adds is read from the relinked patch:
-        # the write checks (``taken``) and writes (``add``, ``add_flashcards``, a part of ``taken``) the same words, and
-        # an item that repeats the card or another item once relinked goes in once
         fate = fates[slugs[0]]
         fix = _relinker(relinks, set(title_of.values()), title_of.get(target))
+        relink_fix_by_target[target] = fix
         taken = _relinked_patch(fate.get('patch') or check['patches'][target], fix)
-        problem, add, add_f = _patch_fits(snapshot.cards[target], taken)
-        # relinking only makes items alike, so the patch still fits; 'too_large' is left to pass: an item the card held
-        # with a link that is now plain text is one more, and the card takes it rather than the job stopping
-        if problem not in (None, 'too_large'):
+        offered_fcs = [
+            _relinked_qa(fc, fix)
+            for s in slugs for fc in (repeat_cards[s].get('flashcards') or [])
+            if isinstance(fc, dict)
+        ]
+        problem, add, add_f = _patch_fits(snapshot.cards[target], taken, offered_flashcards=offered_fcs)
+        if problem is not None:
             raise WriteStopped(f'{target} could take its patch before its links were pointed and not after: {problem}. '
                                'Nothing was written; this is a fault of the program, not of the answer')
         for slug in slugs:
@@ -3574,21 +3730,25 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     updated: dict = {}
     produced = []
     notes = []
-    # existing cards that take the merge check's patch; the cards that extend them are not written, and their
-    # relations move to the existing card (old review cards and old propositions keep their words and numbers)
+    from .. import merge as merge_mod
+    from .. import placement as placement_mod
+    from .. import pointers as pointer_store
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
     merged_into_existing, patch_edges = [], []
-    repeat_cards = {s: _final_card(entries, s, c) for o in settled for s, c in o.get('repeats', {}).items()}
+    merge_ledger_rows: list[dict] = []
+    merge_pointer_rows: list[dict] = []
+    merge_written_pointers: list[dict] = []
+    relocated_registry_updates: dict[str, dict] = {}
+    relocated_log_moves: list[dict] = []
+    used_origin_ids = set(snapshot.cards) | set(ids.values())
     for target in sorted(by_target):
-        # the merge check's patch; or, beside split cards, the review cards of the cards it says all of (D-24)
-        old, slugs = snapshot.cards[target], by_target[target]
-        patch, add, add_f = fates[slugs[0]]['taken'], fates[slugs[0]]['add'], fates[slugs[0]]['add_flashcards']
-        swaps = {int(r['proposition'][1:]): r['by'] for r in patch.get('replace') or []}
-        old_props = cardfmt.propositions_of(old.body)
-        _, swapped = source_check.swap_flashcards(cardfmt.flashcards_of(old.body), patch.get('flashcard_replace') or [])
-        first = len(old_props) + 1
-        numbers = [f'P{n}' for n in range(first, first + len(add))] + [f'P{n}' for n in sorted(swaps)]
-        present = {e.get('target') for e in old.fm.get('relations') or [] if isinstance(e, dict)}
-        moved = []
+        orig_old, slugs = snapshot.cards[target], by_target[target]
+        patch, add_all, add_f_all = fates[slugs[0]]['taken'], fates[slugs[0]]['add'], fates[slugs[0]]['add_flashcards']
+        swaps_all = {int(r['proposition'][1:]): r['by'] for r in patch.get('replace') or []}
+        orig_props = cardfmt.propositions_of(orig_old.body) or []
+        present = {e.get('target') for e in orig_old.fm.get('relations') or [] if isinstance(e, dict)}
+        moved_by_slug: dict[str, list[dict]] = {s: [] for s in slugs}
+        seen_moved_targets: set[str] = set()
         for slug in slugs:
             for r in repeat_cards[slug]['relations']:
                 t = into_existing.get(alias.get(r['target'], r['target']), alias.get(r['target'], r['target']))
@@ -3597,60 +3757,193 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
                 if tid is None:
                     skipped_relations.append({'from': target, 'type': r['type'], 'target_slug': t, 'reason': unwritten(t)})
                     continue
-                if tid == target or tid in present or any(m['target'] == tid for m in moved):
+                if tid == target or tid in present or tid in seen_moved_targets:
                     continue
-                closed = _closed_relation(packet['catalog'], r['type'], old.domain,
+                closed = _closed_relation(packet['catalog'], r['type'], orig_old.domain,
                                           snapshot.cards[tid].domain if tid in snapshot.cards else new_domains.get(tid))
                 if closed:
                     skipped_relations.append({'from': target, 'type': r['type'], 'target_slug': t, 'reason': closed})
                     continue
-                moved.append({k: v for k, v in (('type', r['type']), ('target', tid), ('note', r.get('note')),
-                                                 ('tier', r.get('tier'))) if v})
-        located = repeat_cards[slugs[0]]['source_quotes'][0]
-        source_item = {'path': source_rel, 'sha256': source['sha256'], 'locator': located,
-                       **({'propositions': numbers} if numbers else {})}
-        try:  # the write checks that every item of the patch is in the card (decision D-25)
-            raw2 = cardfmt.patch(old.raw, taken=patch, add_props=add, replace_props=swaps, add_flashcards=add_f,
-                                 replace_flashcards={int(w['flashcard'][1:]): w['after'] for w in swapped},
-                                 add_source=source_item, add_relations=moved, title_of=title_of.get, language=language)
-        except cardfmt.PatchLost as exc:  # before anything is written: no item may go missing on the way
-            raise WriteStopped(f'{target} would not hold what the merge check\'s patch gives it: {exc}. '
-                              'Nothing was written; this is a fault of the program, not of the answer') from exc
-        except cardfmt.PatchRefused as exc:
-            raise Conflict(f'{target} could not take its patch: {exc}; run `sb job advance` again') from exc
-        fm2, body2 = parse_note(raw2)
-        changes.append(Change(old.path, old.sha256, raw2))
-        updated[target] = replace(old, raw=raw2, fm=with_topic(fm2, pillars_of(snapshot, old.domain)), body=body2,
-                                  sha256=digest(raw2))
-        for m in moved:  # back links: on a new card of this job before it is written, else on the existing card
+                seen_moved_targets.add(tid)
+                moved_by_slug[slug].append({
+                    k: v for k, v in (('type', r['type']), ('target', tid), ('note', r.get('note')),
+                                      ('tier', r.get('tier'))) if v
+                })
+
+        slices = _attribute_patch_to_slugs(slugs, repeat_cards, relink_fix_by_target[target], add_all, swaps_all, add_f_all)
+        cur_snap = snapshot
+        merged_slugs: list[str] = []
+        target_merge_ids: list[str] = []
+        target_moved_all: list[dict] = []
+        target_added_numbers: list[str] = []
+        target_replaced_nums: list[int] = []
+        target_fc_count = 0
+        target_relocated = False
+        target_home = orig_old.domain
+        target_reloc_meta: tuple[str, str | None, str | None] | None = None
+
+        for slug in slugs:
+            cur_old = cur_snap.cards[target]
+            card_s = repeat_cards[slug]
+            fate_s = fates[slug]
+            add_s, swaps_s, add_f_s = slices[slug]
+            moved_s = moved_by_slug[slug]
+            cur_props = cardfmt.propositions_of(cur_old.body) or []
+            first_s = len(cur_props) + 1
+            nums_add_s = [f'P{n}' for n in range(first_s, first_s + len(add_s))]
+            nums_all_s = nums_add_s + [f'P{n}' for n in sorted(swaps_s)]
+            located_s = card_s['source_quotes'][0]
+            source_item_s = {
+                'path': source_rel, 'sha256': source['sha256'], 'locator': located_s,
+                **({'propositions': nums_all_s} if nums_all_s else {}),
+            }
+
+            # Build per-slug origin snapshot so every merged card is independently reversible via unmerge
+            origin_id = _assign_ids(settings['id_prefix'], [slug], used_origin_ids)[slug]
+            used_origin_ids.add(origin_id)
+            origin_meta = {
+                'id': origin_id, 'title': card_s['title'], 'kind': card_s['kind'],
+                'domain': card_s['domain'], 'pillar': card_s['pillar'], 'topic': card_s.get('topic'),
+                'tags': ['review', f'flashcards/{card_s["domain"]}'],
+                'aliases': list(card_s.get('aliases') or []),
+                'sources': [{'path': source_rel, 'sha256': source['sha256'], 'locator': located_s}],
+                'relations': list(card_s.get('relations') or []),
+                'status': 'confirmed', 'created': today,
+            }
+            origin_snap = merge_mod.build_origin_snapshot(
+                origin_meta, card_s,
+                [cardfmt.Relation(r['type'], r['target'], title_of.get(r['target'], ''), r.get('note'), r.get('tier'))
+                 for r in card_s.get('relations') or [] if isinstance(r, dict) and r.get('target') in title_of],
+                language=language,
+            )
+
+            # Scheme 2 cross-domain home & pointer selection
+            chosen_home = patch.get('home') or fate_s.get('home') or cur_old.domain
+            home_domain = chosen_home if chosen_home in (cur_old.domain, card_s['domain']) else cur_old.domain
+            home_pillar = card_s['pillar'] if home_domain != cur_old.domain else None
+            home_topic = card_s.get('topic') if home_domain != cur_old.domain else None
+            pointer_spec = (
+                {'domain': card_s['domain'], 'pillar': card_s['pillar'], 'topic': card_s.get('topic')}
+                if home_domain == cur_old.domain and card_s['domain'] != cur_old.domain
+                else None
+            )
+
+            try:
+                mplan = merge_mod.plan_merge(
+                    cur_snap, target, origin_snap,
+                    add_props=add_s, replace_props=swaps_s, add_flashcards=add_f_s, add_relations=moved_s,
+                    add_source=source_item_s,
+                    home_domain=home_domain, home_pillar=home_pillar, home_topic=home_topic,
+                    pointer=pointer_spec,
+                    source_info={'path': source_rel, 'sha256': source['sha256'], 'locator': located_s},
+                    job_id=job_id, title_of=title_of.get, language=language,
+                )
+                merge_mod.verify_roundtrip(mplan, title_of=title_of.get)
+            except merge_mod.RoundtripFailed as exc:
+                # T1 roundtrip failed -> never merge this slug: write as needs-review linked to canonical
+                fallback_card = {**card_s, 'status': 'needs-review', '_with': target,
+                                 '_reason': f'merge roundtrip gate failed: {exc}',
+                                 '_not_merged': str(exc)}
+                cid_fb = origin_id
+                title_fb = _unique_title(card_s['title'], titles_taken)
+                ids[slug] = cid_fb
+                titles[slug] = title_fb
+                title_of[cid_fb] = title_fb
+                accepted.append((fate_s['chunk'], slug, fallback_card))
+                rels[slug] = [{'type': 'similar_to', 'target': target, 'note': 'merge roundtrip fallback'}]
+                continue
+            except merge_mod.MergeError as exc:
+                raise Conflict(f'{target} could not take its merge: {exc}; run `sb job advance` again') from exc
+
+            raw_s = mplan.canonical_after_bytes
+            fm_s, body_s = parse_note(raw_s)
+            next_card = replace(
+                cur_old, path=mplan.canonical_after_path, domain=home_domain, raw=raw_s,
+                fm=with_topic(fm_s, pillars_of(snapshot, home_domain)), body=body_s, sha256=digest(raw_s),
+            )
+            cur_snap = replace(cur_snap, cards={**cur_snap.cards, target: next_card})
+
+            merge_ledger_rows.append(mplan.ledger_row)
+            if mplan.pointer_row is not None:
+                merge_pointer_rows.append(mplan.pointer_row)
+                merge_written_pointers.append({
+                    'slug': slug, 'into': target,
+                    'domain': mplan.pointer_row['domain'], 'pillar': mplan.pointer_row['pillar'],
+                    'merge_id': mplan.merge_id, 'reason': fate_s.get('reason') or 'cross-domain merge pointer',
+                })
+            if mplan.relocate_move is not None:
+                target_relocated = True
+                target_home = home_domain
+                target_reloc_meta = (
+                    mplan.canonical_after_path,
+                    home_pillar,
+                    levels.stored_topic(home_pillar, home_topic),
+                )
+            merged_slugs.append(slug)
+            target_merge_ids.append(mplan.merge_id)
+            target_moved_all.extend(moved_s)
+            target_added_numbers.extend(nums_add_s)
+            target_replaced_nums.extend(sorted(swaps_s))
+            target_fc_count += len(add_f_s)
+
+        if not merged_slugs:
+            continue
+
+        final_card = cur_snap.cards[target]
+        if len(merged_slugs) == len(slugs):
+            missing_props = source_check.lost(
+                cardfmt.propositions_of(final_card.body) or [],
+                cardfmt.flashcards_of(final_card.body) or [],
+                patch,
+            )
+            if missing_props:
+                raise WriteStopped(f'{target} would not hold what the merge check\'s patch gives it: '
+                                   f'{"; ".join(missing_props)}. '
+                                   'Nothing was written; this is a fault of the program, not of the answer')
+
+        if final_card.path != orig_old.path:
+            # Atomic home == new_domain move + merge in the same transaction
+            changes.append(Change(final_card.path, None, final_card.raw))
+            changes.append(Change(orig_old.path, orig_old.sha256, None))
+            reloc_path, reloc_pil, reloc_top = target_reloc_meta or (
+                final_card.path, final_card.fm.get('pillar'),
+                levels.stored_topic(final_card.fm.get('pillar'), final_card.fm.get('topic')),
+            )
+            relocated_registry_updates[target] = {
+                'path': reloc_path,
+                'domain': final_card.domain,
+                'pillar': reloc_pil,
+                'topic': reloc_top,
+            }
+            relocated_log_moves.append({
+                'card_id': target, 'from_domain': orig_old.domain, 'from_pillar': orig_old.fm.get('pillar'),
+                'to_domain': final_card.domain, 'to_pillar': reloc_pil,
+                'to_topic': reloc_top,
+            })
+        else:
+            changes.append(Change(orig_old.path, orig_old.sha256, final_card.raw))
+
+        updated[target] = final_card
+        for m in target_moved_all:  # back links: on a new card of this job before it is written, else on the existing card
             inv = inverse.get(m['type'])
             if inv and m['target'] in by_id:
                 rels[by_id[m['target']]].append(_inverse_edge(inv, target, m))
             elif inv:
                 patch_edges.append((m['target'], _inverse_edge(inv, target, m)))
         merged_into_existing.append({
-            'id': target, 'title': old.title, 'from': slugs, 'chunks': sorted({fates[x]['chunk'] for x in slugs}),
-            'propositions': numbers[:len(add)],
-            'replaced': [f'P{n}' for n in sorted(swaps)] + [w['flashcard'] for w in swapped],
-            # the words before and after each swap, for the owner to look back on (D-26)
-            'replacements': [{'proposition': f'P{n}', 'before': old_props[n - 1], 'after': swaps[n]}
-                             for n in sorted(swaps)] + swapped,
-            'flashcards': len(add_f), 'relations': moved,
-            # what the merge check said the card holds already (H7 judge: each one checked against its Pn)
+            'id': target, 'title': orig_old.title, 'from': merged_slugs,
+            'chunks': sorted({fates[x]['chunk'] for x in merged_slugs}),
+            'merge_id': target_merge_ids[0],
+            **({'merge_ids': target_merge_ids} if len(target_merge_ids) > 1 else {}),
+            'relocated': target_relocated, 'home': target_home,
+            'propositions': target_added_numbers,
+            'replaced': [f'P{n}' for n in sorted(set(target_replaced_nums))],
+            'replacements': [{'proposition': f'P{n}', 'before': orig_props[n - 1], 'after': swaps_all[n]}
+                             for n in sorted(set(target_replaced_nums)) if 1 <= n <= len(orig_props)],
+            'flashcards': target_fc_count, 'relations': target_moved_all,
             'already': [{'text': a.get('text'), 'as': a.get('as')} for a in patch.get('already') or []
                         if isinstance(a, dict)]})
-    # a review-card swap goes in with its whole patch; a patch that did not go in whole (split into narrower cards,
-    # held, disputed) makes none of its swaps, and they are listed for the owner (D-26)
     replacements_not_made = list((check or {}).get('replacements_not_made') or [])
-    for target, patch in sorted(((check or {}).get('patches') or {}).items()):
-        if not patch.get('flashcard_replace') or (target in by_target and not fates[by_target[target][0]].get('patch')):
-            continue
-        why = next((f['reason'] for f in fates.values() if f['target'] == target and f['how'] in ('written', 'pending')
-                    and f.get('reason')),
-                   f'its patch would take {target} past {source_check.MAX_PROPOSITIONS} propositions or '
-                   f'{source_check.MAX_FLASHCARDS} review cards, so what extends it was written as narrower cards '
-                   'and it took no patch')
-        replacements_not_made += [{'into': target, **swap, 'reason': why} for swap in patch['flashcard_replace']]
     for chunk, slug, card in accepted:
         cid, title = ids[slug], titles[slug]
         relations = [cardfmt.Relation(r['type'], r['target'], title_of.get(r['target'], ''), r.get('note'), r.get('tier'))
@@ -3717,16 +4010,13 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         raw2 = raw2[:len(raw2) - len(body2.encode('utf-8'))] + body3.encode('utf-8')
         fm2, body2 = parse_note(raw2)
         changes = [c for c in changes if c.relative_path != existing.path]
-        changes.append(Change(existing.path, snapshot.cards[target].sha256, raw2))
+        before_sha = None if existing.path != snapshot.cards[target].path else snapshot.cards[target].sha256
+        changes.append(Change(existing.path, before_sha, raw2))
         updated[target] = replace(existing, raw=raw2, fm=with_topic(fm2, pillars_of(snapshot, existing.domain)),
                                   body=body2, sha256=digest(raw2))
-    # one concept, one description: the pointers the pillar pages of the second domain carry to the canonical card
-    # (a card judged the ``same`` in another domain: no second card is written), and the bridges between two narrow
-    # cards of two domains, each with the digest of both cards as this write leaves them (:mod:`secondbrain.pointers`)
-    from .. import pointers as pointer_store
-    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    # Cross-domain pointers: Scheme 2 single canonical card + pointer rows (with merge_id when merged)
     pointer_rows = pointer_store.load(root)
-    new_rows, written_pointers = [], []
+    new_rows, written_pointers = list(merge_pointer_rows), list(merge_written_pointers)
     for o in settled:
         for row in o.get('duplicates') or []:
             if row.get('how') != 'point' or not row.get('with'):
@@ -3738,12 +4028,27 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             if canonical is None or not place.get('domain') or not place.get('pillar'):
                 raise Conflict(f'{row["slug"]}: its pointer to {row["with"][0]} needs that card and a place in the '
                                'taxonomy, and one of them is missing')
-            new_rows.append({'kind': pointer_store.POINTER, 'into': cid,
-                             'domain': place['domain'], 'pillar': place['pillar'],
-                             **({'topic': place['topic']} if place.get('topic') else {}),
-                             'into_sha': canonical.sha256, 'at': now, 'job_id': job_id})
-            written_pointers.append({'slug': row['slug'], 'into': cid, 'domain': place['domain'],
-                                     'pillar': place['pillar'], 'reason': row.get('reason')})
+            ov_entry = decisions.current(entries, 'overlap.existing', row['slug'])
+            explicit_home = (ov_entry or {}).get('data', {}).get('home') or row.get('home')
+            if explicit_home == place['domain'] and canonical.domain != place['domain'] and cid in snapshot.cards:
+                # Cross-domain same with home == new_domain: relocate canonical and leave reverse pointer in old domain
+                old_dom, old_pil, old_top = _stage_same_home_relocation(
+                    root, snapshot, lay, cid, canonical, place,
+                    changes, updated, relocated_registry_updates, relocated_log_moves,
+                )
+                if old_pil:
+                    new_rows.append(pointer_store.make_row(
+                        old_dom, old_pil, cid, at=now, job_id=job_id, topic=old_top,
+                    ))
+                    written_pointers.append({
+                        'slug': row['slug'], 'into': cid, 'domain': old_dom,
+                        'pillar': old_pil, 'reason': row.get('reason'),
+                    })
+            else:
+                new_rows.append(pointer_store.make_row(
+                    place['domain'], place['pillar'], cid, at=now, job_id=job_id, topic=place.get('topic')))
+                written_pointers.append({'slug': row['slug'], 'into': cid, 'domain': place['domain'],
+                                         'pillar': place['pillar'], 'reason': row.get('reason')})
     # a passage the producer found held already by a card of another domain (a coverage row ``same``, which the
     # reviewer's coverage accept confirmed) is the same concept too, and no card of it is written: with the owner's
     # placement (a domain and a pillar) that pillar page gets the pointer a card judged ``same`` would give it.
@@ -3764,28 +4069,41 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
             if where in pointed:
                 continue
             pointed.add(where)
-            new_rows.append({'kind': pointer_store.POINTER, 'into': cid,
-                             'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
-                             **({'topic': owner_place['topic']} if owner_place.get('topic') else {}),
-                             'into_sha': canonical.sha256, 'at': now, 'job_id': job_id})
+            new_rows.append(pointer_store.make_row(
+                owner_place['domain'], owner_place['pillar'], cid, at=now, job_id=job_id,
+                topic=owner_place.get('topic')))
             written_pointers.append({'slug': None, 'source_quote': row.get('source_quote'), 'into': cid,
                                      'domain': owner_place['domain'], 'pillar': owner_place['pillar'],
                                      'reason': row.get('reason'), 'by': 'producer'})
-    for _, slug, card in accepted:
-        cid = ids[slug]
-        for relation in rels[slug]:
-            if not bridgemap.is_bridge(relation['type']):
-                continue
-            other = updated.get(relation['target']) or snapshot.cards.get(relation['target'])
-            if other is None or other.domain == card['domain']:
-                continue
-            new_rows.append({'kind': pointer_store.BRIDGE, 'narrow': cid, 'into': other.id,
-                             'type': relation['type'], 'into_sha': other.sha256,
-                             'narrow_sha': updated[cid].sha256, 'at': now, 'job_id': job_id})
-    rows_after = pointer_store.merge(pointer_rows, new_rows)
+    final_cards_map = {**snapshot.cards, **updated}
+    if owner_place.get('domain'):
+        src_ptr_rows, src_written_ptrs = _source_domain_backpointers(
+            snapshot, owner_place, produced, merged_into_existing, final_cards_map,
+            pointer_rows, new_rows, now, job_id,
+        )
+        new_rows.extend(src_ptr_rows)
+        written_pointers.extend(src_written_ptrs)
+    rows_merged = pointer_store.merge(pointer_rows, new_rows)
+    rows_after, removed_self_pointers = _strip_self_pointers(rows_merged, final_cards_map)
     pointer_change = pointer_store.change(root, rows_after)
     if pointer_change is not None:
         changes.append(pointer_change)
+    if merge_ledger_rows:
+        changes.append(merge_mod.append_ledger_change(root, merge_ledger_rows))
+    reloc_log_entry: dict | None = None
+    if relocated_log_moves or removed_self_pointers:
+        reloc_log_entry = {
+            'schema': placement_mod.SCHEMA,
+            'at': now,
+            'job_id': job_id,
+            'moves': relocated_log_moves,
+            'pointer_moves': [],
+            'pillar_map': {},
+            'reason': 'cross-domain merge home relocation',
+            'evidence': [source['sha256']],
+            **({'removed_self_pointers': removed_self_pointers} if removed_self_pointers else {}),
+        }
+        changes.append(placement_mod._append_log_change(root, reloc_log_entry))
     # accepted new topics
     new_taxonomies = {}
     by_moc: dict = {}
@@ -3863,16 +4181,21 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
     registry = json.loads(reg_raw)
     if not isinstance(registry, dict) or not isinstance(registry.get('notes'), list):
         raise IngestError('notes_registry.json must hold {"notes": [...]}')
+    if relocated_registry_updates:
+        _apply_registry_relocations(registry['notes'], relocated_registry_updates)
     registry['notes'] = registry['notes'] + notes
     changes.append(Change(lay.registry, digest(reg_raw),
                           (json.dumps(registry, ensure_ascii=False, indent=2) + '\n').encode('utf-8')))
     # projections: affected MOCs and the entry page
     projected = replace(snapshot, cards={**snapshot.cards, **updated},
+                        registry=registry,
                         taxonomies={**snapshot.taxonomies, **new_taxonomies})
     # the domains whose map changes: the cards written or patched, the new topics, and the domain of every pillar
-    # page this write put a pointer on (no card of that domain was written)
-    affected = {c.domain for c in updated.values()} | {d for d, _, _ in topics} | \
-        {p['domain'] for p in written_pointers}
+    # page this write put a pointer on or relocated a card away from
+    affected = ({c.domain for c in updated.values()} | {d for d, _, _ in topics}
+                | {p['domain'] for p in written_pointers}
+                | {m['from_domain'] for m in relocated_log_moves if m.get('from_domain')}
+                | {rp['domain'] for rp in removed_self_pointers if rp.get('domain')})
     projection_metrics = {}
     if affected:
         projection = build_mocs(projected, affected_domains=affected, pointers=rows_after)
@@ -3888,6 +4211,23 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         open_now |= {_conflict_key(r) for r in rebound}
         changes.extend(projection_changes(root, entry_projection(projected, current_day(), final_paths=written,
                                                                  removed_paths=removed, conflicts=len(open_now))))
+    # Pre-commit placement invariant gate (I1–I7) when relocations, merges, or pointers are staged
+    if relocated_log_moves or merge_ledger_rows or new_rows or removed_self_pointers:
+        before_uncls, before_dangling, before_drift = placement_mod.baseline_exemptions(snapshot, root=root)
+        touched_ids = set(updated)
+        full_proj = build_mocs(projected, pointers=rows_after)
+        inv_violations = placement_mod.verify_invariants(
+            projected,
+            rows_after,
+            expected_card_ids=set(projected.cards),
+            allowed_unclassified=before_uncls,
+            allowed_dangling_links=before_dangling,
+            allowed_registry_drift=before_drift - touched_ids,
+            projection=full_proj,
+            root=root,
+        )
+        if inv_violations:
+            raise placement_mod.InvariantError(inv_violations)
     result = {'status': status, 'new_card_count': len(produced), 'produced': produced,
               'pending': pending, 'needs_taxonomy': needs_taxonomy,
               'duplicates': [d for o in settled for d in o['duplicates']],
@@ -3908,43 +4248,25 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
               'program_repairs': program_repairs(root, state),
               'review_notes': [n for o in settled for n in o.get('notes') or []],
               # cards accepted with a note of a blocking kind, sent back by the program: which note, card, round
-              'notes_turned': [t for o in settled for t in o.get('turned') or []] + _split_turned(root, job_id),
-              # the reviewer's answers about its minor notes that may name a blocking problem (notecheck)
+              'notes_turned': [t for o in settled for t in o.get('turned') or []],
               'notes_checked': [a for o in settled for a in o.get('notes_checked') or []],
-              # split cards sent back because a proposition says what the existing card says (D-22)
-              'split_restated': _split_turned(root, job_id, 'matches'),
               'refused_topics': [t for o in settled for t in o.get('refused_topics') or []],
               'merged_into_existing': merged_into_existing,
-              # one concept in two domains: a narrow card in each, joined by a bridge (never merged)
-              'bridges': [{'slug': s, 'id': ids.get(s), 'into': ids.get(f['target'], into_existing.get(f['target'],
-                                                                                                  f['target'])),
-                           'domains': [f.get('domain'), f.get('target_domain')], 'type': f.get('type'),
-                           'reason': f.get('reason')} for s, f in sorted(bridged.items())],
-              # one concept in two domains with one description: no second card, a pointer on the pillar page
+              'bridges': [],
               'pointers': written_pointers,
-              # the program changed the type of a relation the producer wrote (the bridge took its place, or a strong
-              # bridge no judge gave was written as the weak type)
               'retyped_relations': [{**r, 'card': ids.get(r['card'], r['card']),
                                      'target': ids.get(r['target'], r['target'])}
                                     for r in retyped_relations + list((check or {}).get('retyped_relations') or [])],
               'replacements_not_made': replacements_not_made,
-              # [[links]] the program pointed at the title a card was written or merged under, and links to cards
-              # that were not written, left as plain text (their cards are written needs-review: dangling_link)
               'links_moved': links_moved, 'links_unlinked': links_unlinked,
-              'split': [{'slug': f['card']['slug'], 'id': ids.get(f['card']['slug']), 'from': s, 'of': ids.get(f['target'], f['target']),
-                         'slot': f['slot']} for s, f in fates.items() if f['how'] == 'split'],
+              'split': [],
               'patch_set': {s: r['how'] for s, r in recorded_fates.items() if not r.get('of_source')},
               'merge_set': {s: r['how'] for s, r in recorded_fates.items() if r.get('of_source')},
-              # D-20: the merge check's last answer, kept patch by patch: the cards that took it, the ones held
               'patches_held': [{'target': t, 'cards': h['cards'], 'problems': h['problems']}
                                for t, h in sorted(((check or {}).get('held') or {}).items())]
               + [{'target': ids.get(h['into'], into_existing.get(h['into'], h['into'])), 'cards': [s],
                   'problems': h['problems'], 'carry': True}
-                 for s, h in sorted(((check or {}).get('held_carries') or {}).items())]
-              + [{'target': t, 'cards': row['cards'], 'problems': [fates[row['cards'][0]]['reason']],
-                  'review_cards_only': True}
-                 for t, row in sorted((state.get('split_qa_only') or {}).items())
-                 if fates.get(row['cards'][0], {}).get('held')]}
+                 for s, h in sorted(((check or {}).get('held_carries') or {}).items())]}
     if progress is not None:
         result['retry_progress'] = progress
     if stalled:
@@ -3959,6 +4281,15 @@ def _apply_job(root: Path, job_id: str, settled: list[dict] | None = None) -> di
         if jobs.load(root, job_id).get('commit_intent'):
             jobs.release_intent(root, job_id, reason=f'{exc}; run `sb job advance` to rebuild the write plan')
         raise
+    if relocated_log_moves or removed_self_pointers:
+        placement_mod.notify_relocated(
+            root,
+            job_id=job_id,
+            moves=relocated_log_moves,
+            removed_self_pointers=removed_self_pointers,
+            paths=done.get('applied_paths') or [c.relative_path for c in changes],
+            log_entry=reloc_log_entry,
+        )
     return _maybe_commit(root, job_id, done)
 
 
@@ -3981,42 +4312,43 @@ def _repeat_fates(root: Path, state: dict, packet: dict, settled: list[dict], ch
                   snapshot) -> dict:
     """What becomes of each card of the patch set (``repeats``): ``{slug: {"how", "target", ...}}``.
 
-    ``patched``: its existing card takes the merge check's patch (the card is
-    not written). ``split``: the patch would make that card too long; the
-    split slot's accepted card is written instead (``card``). ``bridge``: the
-    existing card stands in another domain, so the card is written next to it
-    and a bridge joins the two (:func:`secondbrain.bridges.settle`). ``written``: the
-    existing card cannot take a patch (not in sb format, gone, or the job does
-    not merge: ``merge_into_existing`` off), so the card is written next to it,
-    needs-review. ``pending``: disputed by the merge check's last round, or its
-    split card was not accepted.
+    Under Scheme 2 (no size cap, no cross-domain narrow cards, no ingest split slots):
+    - ``patched``: merged into the canonical card via ``merge`` (relocating atomically when ``home == incoming``
+      and mounting a pointer in the other domain when cross-domain);
+    - ``written``: canonical cannot take a patch (not in sb format, missing, held, or ``merge_into_existing`` off);
+    - ``pending``: disputed by the merge check's last round or re-judgement given up.
     """
     catalog = packet['catalog']
     patches = (check or {}).get('patches') or {}
     disputes = (check or {}).get('disputes') or {}
     held = (check or {}).get('held') or {}
-    plan = {i['slug']: i for i in state.get('split_plan') or []}
-    covered = set(state.get('split_covered') or [])
-    qa_only = {s: (t, row) for t, row in (state.get('split_qa_only') or {}).items() for s in row['cards']}
+    entries = state.get('decisions') or []
+    conflicts = _conflict_pairs(settled)
     out = {}
     for o in settled:
         for slug, card in (o.get('repeats') or {}).items():
             target = card['_with']
             fate = {'target': target, 'chunk': o['chunk']}
             old = snapshot.cards.get(target)
-            here = _here_domain(state.get('decisions') or [], slug, card)
-            apart = bridgemap.settle('source', 'extends', target, here, old.domain if old is not None else None,
-                                     _bridge_types(catalog), catalog.get('inverse_relations') or {})
-            if card.get('_given_up'):  # its judgement again, after a dispute, kept failing the program's checks
+            here = _here_domain(entries, slug, card)
+            ov_entry = decisions.current(entries, 'overlap.existing', slug)
+            explicit_home = (ov_entry or {}).get('data', {}).get('home')
+            settled_bridge = bridgemap.settle(
+                'source', 'extends', target, here, old.domain if old is not None else None,
+                _bridge_types(catalog), catalog.get('inverse_relations') or {}, home=explicit_home,
+            )
+            if settled_bridge['how'] == 'merge_pointer':
+                fate['home'] = settled_bridge['home']
+                fate['cross_domain'] = True
+                fate['reason'] = settled_bridge['reason']
+            if (slug, target) in conflicts:
+                fate.update(how='written', conflict=True,
+                            reason=f'factual conflict with {target}; cannot merge conflicting card into target')
+            elif card.get('_given_up'):
                 fate.update(how='pending', reason=card['_given_up'])
-            elif apart['how'] == 'apart':
-                # close concept, one narrow card each in its own domain, joined by a bridge; never merged. The
-                # bridge says where the two differ, in the judge's words when it gave any
-                fate.update(how='bridge', type=apart['type'], domain=here, target_domain=old.domain,
-                            note=card.get('_reason') or card.get('_not_merged'), reason=apart['reason'])
             elif slug in disputes:
                 fate.update(how='pending', reason=f'the merge check could not add it to {target}: {disputes[slug]}')
-            elif target in held:  # D-20: written next to its card, needs-review, with what the program found
+            elif target in held:
                 fate.update(how='written', held=True,
                             reason=f'the merge check\'s patch for {target} did not pass the program checks in its '
                                    f'last answer: {"; ".join(held[target]["problems"])}')
@@ -4028,31 +4360,10 @@ def _repeat_fates(root: Path, state: dict, packet: dict, settled: list[dict], ch
                        if skipped and cardfmt.patchable(old.body) is None
                        else f'its existing card cannot take a patch: {cardfmt.patchable(old.body) or "no patch"}')
                 fate.update(how='written', reason=why)
-            elif slug in covered:  # D-22: its existing card says all it would add (already); nothing to write
-                fate.update(how='covered', reason=f'{target} already says each of its propositions')
-            elif slug in qa_only:  # D-24: only review cards left: they go in as a patch of their own, or are held
-                partial = {'flashcards': qa_only[slug][1]['flashcards'], 'already': qa_only[slug][1]['already']}
-                problem, add, add_f = _patch_fits(old, partial)
-                fate.update(how='patched', add=add, add_flashcards=add_f, patch=partial) if problem is None else \
-                    fate.update(how='written', held=True,
-                                reason=f'{target} says each of its propositions, but its review cards would take '
-                                       f'{target} past {source_check.MAX_FLASHCARDS} review cards'
-                                       if problem == 'too_large' else f'its existing card cannot take a patch: {problem}')
-            elif slug in plan:
-                done = split_outcome(root, state, packet, plan[slug])
-                fate.update(how='split', card=done['card'], slot=plan[slug]['slot']) if done['card'] else \
-                    fate.update(how='pending', reason=done['pending'] or 'its split card is not finished')
             else:
-                problem, add, add_f = _patch_fits(old, patches[target])
+                problem, add, add_f = _patch_fits(old, patches[target], offered_flashcards=card.get('flashcards'))
                 fate.update(how='patched', add=add, add_flashcards=add_f) if problem is None else \
-                    fate.update(how='written', reason=f'its existing card cannot take more: {problem}')
-            out[slug] = fate
-        for slug, card in (o.get('split_merges') or {}).items():  # a card of the source too large to merge into
-            fate = {'target': card['_with'], 'chunk': o['chunk'], 'of_source': True}
-            done = split_outcome(root, state, packet, plan[slug]) if slug in plan else \
-                {'card': None, 'pending': 'its split slot was never planned'}
-            fate.update(how='split', card=done['card'], slot=plan[slug]['slot']) if done['card'] else \
-                fate.update(how='pending', reason=done['pending'] or 'its split card is not finished')
+                    fate.update(how='written', reason=f'its existing card cannot take a patch: {problem}')
             out[slug] = fate
     return out
 
@@ -4081,8 +4392,10 @@ def _final_card(entries: list, slug: str, card: dict) -> dict:
 
 def _review_reasons(card: dict) -> list[str]:
     """Why a card is written ``needs-review``: the source is unclear (the producer's flag, accepted by the reviewer),
-    a possible repeat of an existing card that could not take it (the outcome table)."""
+    a factual conflict with an existing card, a possible repeat of an existing card that could not take it, or a
+    dangling link."""
     return [reason for reason, why in (('source_unclear', card.get('status') == 'needs-review'),
+                                       ('conflict', bool(card.get('_conflict'))),
                                        ('possible_repeat', bool(card.get('_with'))),
                                        ('dangling_link', bool(card.get('_unlinked')))) if why]
 
@@ -4094,7 +4407,7 @@ def _final_links(settled: list[dict], fates: dict, ids: dict, titles: dict, titl
     card, merged into another card of the source; None when it was not written at all."""
     proposed: dict = {}
     for o in settled:
-        for s, c in [*o['accepted'].items(), *(o.get('repeats') or {}).items(), *(o.get('split_merges') or {}).items()]:
+        for s, c in [*o['accepted'].items(), *(o.get('repeats') or {}).items()]:
             proposed.setdefault(s, c.get('title'))
         for d in o.get('duplicates') or []:
             proposed.setdefault(d.get('slug'), d.get('title'))
@@ -4153,9 +4466,8 @@ def _relinked_patch(patch: dict, fix) -> dict:
     out = dict(patch)
     if isinstance(patch.get('propositions'), list):
         out['propositions'] = [fix(x) for x in patch['propositions']]
-    for key in ('flashcards', 'flashcard_replace'):
-        if isinstance(patch.get(key), list):
-            out[key] = [_relinked_qa(f, fix) for f in patch[key]]
+    if isinstance(patch.get('flashcards'), list):
+        out['flashcards'] = [_relinked_qa(f, fix) for f in patch['flashcards']]
     if isinstance(patch.get('replace'), list):
         out['replace'] = [{**r, 'by': fix(r.get('by'))} if isinstance(r, dict) else r for r in patch['replace']]
     return out
@@ -4293,18 +4605,9 @@ def _packet_for(root: Path, job_id: str, *, role: str, chunk: str | None, execut
             with jobs.reading('outcome', _newest(c['chunk_id'])):
                 settled.append(chunk_outcome(root, state, packet, c['chunk_id']))
         if role == 'reviewer' and all(o['settled'] for o in settled) and (
-                not chunk or source_check.is_slot(chunk) or _is_rejudge(chunk) or split.is_slot(chunk)):
+                not chunk or source_check.is_slot(chunk) or _is_rejudge(chunk)):
             with jobs.reading('merge_check'):
                 handoffs = _source_check_stage(root, job_id, packet, settled, executor)
-            if not handoffs:
-                with jobs.reading('split'):
-                    handoffs = _split_stage(root, job_id, packet, settled, executor, executor, role='reviewer')
-            if handoffs:
-                return handoffs[0]
-        if role == 'producer' and all(o['settled'] for o in settled) and (not chunk or split.is_slot(chunk)):
-            with jobs.reading('split'):
-                handoffs = _split_stage(root, job_id, packet, settled, executor, executor, role='producer',
-                                        only=chunk)
             if handoffs:
                 return handoffs[0]
         if role == 'producer' and all(o['settled'] for o in settled) and (not chunk or card_diagrams.is_slot(chunk)):

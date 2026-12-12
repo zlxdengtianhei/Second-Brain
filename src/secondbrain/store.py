@@ -83,7 +83,8 @@ def _allowed(root: Path, value: str) -> bool:
             or lay.is_source(value) or lay.is_inbox_file(value) or lay.is_review_page(value)
             or lay.is_projection_json(value)
             or value in {lay.registry, lay.manifest, lay.ingested, lay.catalog,
-                         lay.inbox_registry, lay.conflicts, lay.pointers, lay.review_events, *lay.standalone_files})
+                         lay.inbox_registry, lay.conflicts, lay.pointers, lay.placement_log,
+                         lay.merge_ledger, lay.review_events, *lay.standalone_files})
 
 
 def _root(root: Path) -> Path:
@@ -577,18 +578,109 @@ def _validate_moves(rows: list[dict], lay) -> None:
             raise ValueError('a move needs one new, unused path; it cannot only delete the old card')
         new = matches[0]
         old_domain, new_domain = lay.card_domain(old['path']), lay.card_domain(new['path'])
-        new_fm, new_body = parse_note(_unb64(new['after']))
+        old_raw, new_raw = _unb64(old['before']), _unb64(new['after'])
+        new_fm, new_body = parse_note(new_raw)
         preserved = {k: v for k, v in old_fm.items() if k not in {'domain', 'pillar', 'topic'}}
         if 'tags' in preserved:
             old_tag, new_tag = f'flashcards/{old_domain}', f'flashcards/{new_domain}'
             tags = preserved['tags']
             preserved['tags'] = [new_tag if t == old_tag else t for t in tags] if isinstance(tags, list) else new_tag if tags == old_tag else tags
-        if (old_body != new_body
-                or old_fm.get('domain') != old_domain
-                or new_fm.get('domain') != new_domain
-                or preserved != {k: v for k, v in new_fm.items() if k not in {'domain', 'pillar', 'topic'}}):
-            raise ValueError('a move must keep the id, body, review fields and other metadata')
+        same_content = (
+            old_body == new_body
+            and old_fm.get('domain') == old_domain
+            and new_fm.get('domain') == new_domain
+            and preserved == {k: v for k, v in new_fm.items() if k not in {'domain', 'pillar', 'topic'}}
+        )
+        if not same_content:
+            if not _is_atomic_merge_move(rows, lay, old_fm, new_fm, old_raw, new_raw, old_domain, new_domain):
+                raise ValueError('a move must keep the id, body, review fields and other metadata')
         consumed.add(new['path'])
+
+
+def _is_atomic_merge_move(rows: list[dict], lay, old_fm: dict, new_fm: dict,
+                          old_raw: bytes, new_raw: bytes, old_domain: str | None, new_domain: str | None) -> bool:
+    """Allow a cross-domain card move that also modifies content in the same atomic transaction when
+    authorized by newly appended ``merge_ledger`` rows in the same journal:
+
+    - forward atomic merge + home relocation (single or chained multi-slug merge on ``cid``), or
+    - backward ``unmerge`` return relocation (an ``unmerged`` tombstone whose active row moved ``cid``
+      from ``new_domain``).
+    """
+    cid = old_fm.get('id')
+    if not cid or new_fm.get('id') != cid:
+        return False
+    if old_fm.get('domain') != old_domain or new_fm.get('domain') != new_domain:
+        return False
+    ledger_row = next((r for r in rows if r['path'] == lay.merge_ledger and r['after'] is not None), None)
+    if ledger_row is None:
+        return False
+    from . import cards as cardfmt
+    before_dig = cardfmt.content_digest(old_raw)
+    after_dig = cardfmt.content_digest(new_raw)
+    before_ledger = _unb64(ledger_row['before']) if ledger_row.get('before') is not None else b''
+    raw_ledger = _unb64(ledger_row['after']) or b''
+    if before_ledger and not raw_ledger.startswith(before_ledger):
+        return False
+    tail_bytes = raw_ledger[len(before_ledger):]
+
+    def _parse_jsonl(blob: bytes) -> list[dict]:
+        out: list[dict] = []
+        for line in blob.decode('utf-8', errors='replace').splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                out.append(entry)
+        return out
+
+    all_entries = _parse_jsonl(raw_ledger)
+    appended_entries = _parse_jsonl(tail_bytes)
+    if not appended_entries:
+        return False
+
+    # 1. Forward atomic merge + home relocation (exact single-row or chained multi-slug merge)
+    appended_active_for_cid = [
+        e for e in appended_entries
+        if e.get('status') == 'active'
+        and isinstance(e.get('canonical'), dict)
+        and e['canonical'].get('id') == cid
+    ]
+    if appended_active_for_cid:
+        first_canon = appended_active_for_cid[0]['canonical']
+        if first_canon.get('digest_before') == before_dig:
+            # Exact single-row digest match
+            if any(e['canonical'].get('digest_after') == after_dig for e in appended_active_for_cid):
+                return True
+            # Chained multi-slug merge or merge + inverse edges with explicit relocated_from
+            for e in appended_active_for_cid:
+                canon = e['canonical']
+                reloc_from = canon.get('relocated_from')
+                if (isinstance(reloc_from, dict)
+                        and reloc_from.get('domain') == old_domain
+                        and canon.get('domain') == new_domain):
+                    return True
+
+    # 2. Backward unmerge return move authorized by a newly appended unmerged tombstone
+    unmerged_ids = {
+        e.get('merge_id') for e in appended_entries
+        if e.get('status') == 'unmerged' and isinstance(e.get('merge_id'), str)
+    }
+    if unmerged_ids:
+        for e in all_entries:
+            if e.get('status') != 'active' or e.get('merge_id') not in unmerged_ids:
+                continue
+            canon = e.get('canonical')
+            if not isinstance(canon, dict) or canon.get('id') != cid:
+                continue
+            reloc_from = canon.get('relocated_from')
+            if isinstance(reloc_from, dict) and reloc_from.get('domain') == new_domain:
+                return True
+
+    return False
 
 
 def _validate_checks(checks: dict, written: set[str]) -> None:

@@ -48,30 +48,15 @@ def same_question_producer(task):
 BOTH_EXTEND = {**LEVELS, 'queue-order': {'overlap': 'extends', 'with': [EXISTING]}}
 
 
-# --- P-F1 F1: the patch path, the whole ingest -------------------------------------------------------------------
-def test_f1_a_patch_asking_one_question_with_two_answers_goes_back_and_neither_answer_is_lost(tmp_path):
+# --- P-F1: flashcards are decoupled and appended wholesale (never refused, neither answer lost) -------------------
+def test_f1_a_patch_asking_one_question_with_two_answers_keeps_both_without_refusal(tmp_path):
     root, job_id, _ = job(tmp_path)
     checks = []
     done = run(root, job_id, reviewer(checks, levels=BOTH_EXTEND), with_diagrams(same_question_producer))
-    assert len(checks) > 1  # sent back to the merge check, naming both answers
-    refusals = [r['message'] for r in done['source_check_refusals']]
-    assert refusals and all(A1 in m and A2 in m and 'differs' in m for m in refusals)
+    assert done['status'] == 'applied'
+    assert len(checks) == 1
+    assert done['source_check_refusals'] == []
     assert (Q, A1) in every_flashcard(root) and (Q, A2) in every_flashcard(root)
-
-
-def test_f1_the_merge_check_may_keep_both_answers_with_differs(tmp_path):
-    root, job_id, before = job(tmp_path)
-    checks = []
-
-    def check(p):
-        [group] = p['patch_set']
-        flashcards = [f for c in group['from'] for f in c['flashcards']]
-        props = [x for c in group['from'] for x in c['propositions']]
-        return keep_all(p, _patches={EXISTING: {
-            'propositions': props, 'flashcards': flashcards,
-            'differs': [{'text': Q, 'from': Q, 'reason': 'the second answer adds the lit-marker exception'}]}})
-    done = run(root, job_id, reviewer(checks, check=check, levels=BOTH_EXTEND), with_diagrams(same_question_producer))
-    assert done['status'] == 'applied' and len(checks) == 1
     old = cardfmt.flashcards_of(card_of(root, EXISTING).body)
     assert {'q': Q, 'a': A1} in old and {'q': Q, 'a': A2} in old
     [merged] = done['merged_into_existing']
@@ -113,26 +98,18 @@ def old_question_producer(task):
     return out
 
 
-def test_f2_a_patch_asking_the_cards_question_with_another_answer_names_both_and_may_use_differs(tmp_path):
+def test_f2_a_patch_asking_the_cards_question_with_another_answer_keeps_both_without_refusal(tmp_path):
     root, job_id, _ = job(tmp_path)
     checks = []
-
-    def check(p):
-        answer = keep_all(p)
-        if len(checks) > 1:  # asked again: the merge check says why both answers are needed
-            answer['patches'][0]['differs'] = [{'text': 'Old question 1?', 'from': 'Q1',
-                                                'reason': 'the new answer is about lanterns'}]
-        return answer
-    done = run(root, job_id, reviewer(checks, check=check), with_diagrams(old_question_producer))
-    [refusal] = [r['message'] for r in done['source_check_refusals']]
-    assert "'Old answer 1.' and 'A different answer about lanterns.'" in refusal and 'differs' in refusal
+    done = run(root, job_id, reviewer(checks), with_diagrams(old_question_producer))
+    assert done['source_check_refusals'] == []
     assert done['status'] == 'applied' and done['patch_set'] == {'lantern-queue': 'patched'}
     old = cardfmt.flashcards_of(card_of(root, EXISTING).body)
     assert old[0] == {'q': 'Old question 1?', 'a': 'Old answer 1.'}
     assert {'q': 'Old question 1?', 'a': 'A different answer about lanterns.'} in old[2:]
 
 
-def test_a_patch_review_card_that_is_the_cards_own_word_for_word_still_goes_back(tmp_path):
+def test_a_patch_review_card_that_is_verbatim_identical_is_silently_skipped(tmp_path):
     root, job_id, _ = job(tmp_path)
 
     def produce(task):
@@ -142,7 +119,10 @@ def test_a_patch_review_card_that_is_the_cards_own_word_for_word_still_goes_back
                 c['flashcards'] = [{'q': 'Old question 1?', 'a': 'Old answer 1.'}] + list(c['flashcards'])[1:]
         return out
     done = run(root, job_id, reviewer([]), with_diagrams(produce))
-    assert any('answer and all: leave it out' in r['message'] for r in done['source_check_refusals'])
+    assert done['status'] == 'applied'
+    assert done['source_check_refusals'] == []
+    old = cardfmt.flashcards_of(card_of(root, EXISTING).body)
+    assert old.count({'q': 'Old question 1?', 'a': 'Old answer 1.'}) == 1
 
 
 # --- the check before writing: a fault in the one rule stops the job, nothing is lost ---------------------------
@@ -164,8 +144,7 @@ def test_with_the_rule_broken_to_always_same_the_check_stops_a_carry_into_a_card
     def check(p):
         mine = next(c for c in p['cards'] if c['slug'] == 'arrival-order')
         return keep_all(p, **{'arrival-order': {'overlap': 'extends', 'with': 'lit-marker-cost', 'reason': 'r',
-                                                'carry': {'propositions': list(mine['propositions']),
-                                                          'flashcards': list(mine['flashcards'])}}})
+                                                'carry': {'propositions': list(mine['propositions'])}}})
     assert arrival['propositions']
     cards = set(read_snapshot(root).cards)
     monkeypatch.setattr(source_check, 'repeat', lambda a, b: True)
@@ -175,10 +154,10 @@ def test_with_the_rule_broken_to_always_same_the_check_stops_a_carry_into_a_card
     assert set(read_snapshot(root).cards) == cards  # nothing was written
 
 
-def test_lost_names_each_item_a_card_does_not_hold():
+def test_lost_names_each_proposition_a_card_does_not_hold():
     props, flashcards = ['A.', 'B  is b.'], [{'q': Q, 'a': A1}]
-    assert source_check.lost(props, flashcards, {'propositions': ['B is b.'], 'flashcards': [{'q': Q, 'a': A1}],
+    assert source_check.lost(props, flashcards, {'propositions': ['B is b.'],
                                                  'replace': [{'proposition': 'P1', 'by': 'A.'}]}) == []
-    assert source_check.lost(props, flashcards, {'propositions': ['C.'], 'flashcards': [{'q': Q, 'a': A2}],
+    assert source_check.lost(props, flashcards, {'propositions': ['C.'],
                                                  'replace': [{'proposition': 'P1', 'by': 'A!'}]}) == [
-        "proposition 'C.'", "proposition 'A!'", f'review card {Q!r} ({A2!r})']
+        "proposition 'C.'", "proposition 'A!'"]

@@ -64,9 +64,10 @@ REVIEW_SCHEMA = {
 # The tree
 # --------------------------------------------------------------------------
 def resolve(snapshot, *, query: str | None = None, ids=None, pillar: str | None = None,
-            domain: str | None = None) -> dict:
+            domain: str | None = None, pointer_rows=None) -> dict:
     """What to explain: ``{'kind': 'card'|'pillar'|'domain', ...}``. A query names a card id, a pillar, a domain or
-    its map; anything else is searched and its best card is taken."""
+    its map; anything else is searched and its best card is taken. Pure-pointer pillars resolve normally."""
+    from . import membership
     domains = snapshot.catalog.get('domains') or {}
     if ids:
         missing = [i for i in ids if i not in snapshot.cards]
@@ -76,7 +77,7 @@ def resolve(snapshot, *, query: str | None = None, ids=None, pillar: str | None 
     if pillar:
         doms = [domain] if domain else sorted(domains)
         for d in doms:
-            if any(c.domain == d and c.fm.get('pillar') == pillar for c in snapshot.cards.values()):
+            if membership.members(snapshot, pointer_rows, domain=d, pillar=pillar):
                 return {'kind': 'pillar', 'domain': d, 'pillar': pillar}
         raise ValueError(f'no cards under pillar {pillar!r}')
     if domain and not query:
@@ -91,9 +92,9 @@ def resolve(snapshot, *, query: str | None = None, ids=None, pillar: str | None 
     for d, meta in domains.items():
         if q in (d, meta.get('moc')):
             return {'kind': 'domain', 'domain': d}
-    for c in snapshot.cards.values():
-        if c.fm.get('pillar') == q:
-            return {'kind': 'pillar', 'domain': c.domain, 'pillar': q}
+    pillar_mems = membership.members(snapshot, pointer_rows, pillar=q)
+    if pillar_mems:
+        return {'kind': 'pillar', 'domain': pillar_mems[0].domain, 'pillar': q}
     from .search import search
     hits = [h for h in search(snapshot, q, 5) if h.get('id') in snapshot.cards]
     if not hits:
@@ -106,12 +107,23 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n - 1] + '…'
 
 
-def _card_content(card, snapshot=None) -> dict:
+def _card_content(card, snapshot=None, *, pointer_rows=None, ledger_rows=None, via: str = 'home', language: str | None = None) -> dict:
+    from . import membership, merge
     found = crossref.bridged(snapshot, card) if snapshot is not None else []
-    pointed = crossref.pointed(snapshot, card) if snapshot is not None else []
-    return {'card_id': card.id, 'title': card.title, 'domain': card.domain, 'pillar': card.fm.get('pillar'),
-            'essence': essence_of(card.body), 'propositions': (propositions_of(card.body) or [])[:10],
-            **({'bridges': found} if found else {}), **({'pointers': pointed} if pointed else {})}
+    pointed = crossref.pointed(snapshot, card, pointer_rows=pointer_rows) if snapshot is not None else []
+    cat_lang = (snapshot.catalog or {}).get('language') if snapshot is not None and isinstance(snapshot.catalog, dict) else None
+    lang = language or (cat_lang if cat_lang in ('zh', 'en') else None) or config.current().card_language
+    if ledger_rows is None and snapshot is not None and getattr(snapshot, 'root', None) is not None:
+        ledger_rows = merge.active_merges(snapshot.root)
+    notice = (membership.overlap_notice(card, snapshot, pointer_rows, ledger_rows, language=lang)
+              if snapshot is not None else None)
+    props = list(propositions_of(card.body) or [])
+    out = {'card_id': card.id, 'title': card.title, 'domain': card.domain, 'pillar': card.fm.get('pillar'),
+           'essence': essence_of(card.body), 'propositions': props,
+           **({'via': 'pointer'} if via == 'pointer' else {}),
+           **({'overlap_notice': notice} if notice else {}),
+           **({'bridges': found} if found else {}), **({'pointers': pointed} if pointed else {})}
+    return out
 
 
 def _down(card) -> list[tuple[str, str]]:
@@ -141,9 +153,11 @@ def _groups(snapshot, ids: list[str]) -> list[list[str]]:
     return [sorted(k) for k in sorted(keep, key=lambda k: (-len(k), min(k)))]
 
 
-def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_nodes: int = 40) -> list[dict]:
+def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_nodes: int = 40,
+          pointer_rows=None) -> list[dict]:
     """The drill-down tree of ``anchor`` as a list of nodes (``id``, ``kind``, ``parent``, ``children`` and the
     content a writer may use), root first."""
+    from . import membership
     domains = snapshot.catalog.get('domains') or {}
     order_index = {}
     nodes, by_id, placed = [], {}, {}
@@ -168,8 +182,9 @@ def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_
         meta = domains.get(d) or {}
         tax = snapshot.taxonomies.get(meta.get('moc')) or {}
         why = next((p.get('why', '') for p in tax.get('pillars') or [] if isinstance(p, dict) and p.get('name') == name), '')
-        count = sum(1 for c in snapshot.cards.values() if c.domain == d and c.fm.get('pillar') == name)
-        held = crossref.pointed_from(snapshot, d, name)
+        mems = membership.members(snapshot, pointer_rows, domain=d, pillar=name)
+        count = len(mems)
+        held = crossref.pointed_from(snapshot, d, name, pointer_rows=pointer_rows)
         return add('pillar', parent, title=name, domain=d, why=why, cards=count, **({'pointed': held} if held else {}))
 
     def ordered(ids):
@@ -193,7 +208,7 @@ def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_
                 if t in placed:
                     add('ref', node['id'], target=placed[t], title=snapshot.cards[t].title)
                     continue
-                child = add('card', node['id'], **_card_content(snapshot.cards[t], snapshot))
+                child = add('card', node['id'], **_card_content(snapshot.cards[t], snapshot, pointer_rows=pointer_rows))
                 seen_here.append(child)
             queue += [(c, level + 1) for c in seen_here]
 
@@ -208,14 +223,16 @@ def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_
             if key not in pillars:
                 parent = root['id'] if card.domain == first.domain else domain_node(card.domain)['id']
                 pillars[key] = pillar_node(card.domain, key[1], parent)
-            node = add('card', pillars[key]['id'], anchor=True, **_card_content(card, snapshot))
+            node = add('card', pillars[key]['id'], anchor=True,
+                       **_card_content(card, snapshot, pointer_rows=pointer_rows))
         for cid in anchor['ids']:
             expand(by_id[placed[cid]])
     elif kind == 'pillar':
         root = domain_node(anchor['domain'])
         pnode = pillar_node(anchor['domain'], anchor['pillar'], root['id'])
-        ids = ordered([c.id for c in snapshot.cards.values()
-                       if c.domain == anchor['domain'] and c.fm.get('pillar') == anchor['pillar']])
+        mems = membership.members(snapshot, pointer_rows, domain=anchor['domain'], pillar=anchor['pillar'])
+        via_of = {m.card_id: m.via for m in mems}
+        ids = ordered([m.card_id for m in mems])
         groups = _groups(snapshot, ids) if len(ids) >= GROUP_FROM else [ids]
         for group in groups:
             members = ordered(group)
@@ -226,20 +243,42 @@ def build(snapshot, anchor: dict, *, depth: int = 3, max_children: int = 5, max_
                                                              for i in members])['id']
             shown = members[:max_children]
             for cid in shown:
-                add('card', parent, **_card_content(snapshot.cards[cid], snapshot))
+                add('card', parent, **_card_content(snapshot.cards[cid], snapshot,
+                                                    pointer_rows=pointer_rows, via=via_of.get(cid, 'home')))
             if len(members) > len(shown):
-                by_id[parent]['more'] = [snapshot.cards[i].title for i in members[len(shown):]]
+                omitted = members[len(shown):]
+                by_id[parent]['more'] = [snapshot.cards[i].title for i in omitted]
+                by_id[parent]['more_count'] = len(omitted)
     else:
         root = domain_node(anchor['domain'])
         meta = domains[anchor['domain']]
         tax = snapshot.taxonomies.get(meta.get('moc')) or {}
         for p in sorted((p for p in tax.get('pillars') or [] if isinstance(p, dict)), key=lambda p: p.get('order', 0)):
             pnode = pillar_node(anchor['domain'], p['name'], root['id'])
-            ids = [c.id for c in snapshot.cards.values() if c.domain == anchor['domain'] and c.fm.get('pillar') == p['name']]
+            mems = membership.members(snapshot, pointer_rows, domain=anchor['domain'], pillar=p['name'])
+            via_of = {m.card_id: m.via for m in mems}
+            ids = [m.card_id for m in mems]
+            id_set = set(ids)
             degree = {i: sum(1 for r in snapshot.cards[i].fm.get('relations') or []
-                             if isinstance(r, dict) and r.get('target') in ids) for i in ids}
-            for cid in ordered(sorted(ids, key=lambda i: (-degree[i], i))[:3]):
-                add('card', pnode['id'], **_card_content(snapshot.cards[cid], snapshot))
+                             if isinstance(r, dict) and r.get('target') in id_set) for i in ids}
+            # Include top home cards AND pointer members so pointer cards with internal degree==0
+            # are never silently hidden by [:3]; any remaining omitted cards are recorded in `more`.
+            home_ids = [i for i in ids if via_of.get(i) != 'pointer']
+            ptr_ids = [i for i in ids if via_of.get(i) == 'pointer']
+            ranked_home = sorted(home_ids, key=lambda i: (-degree[i], i))
+            ranked_ptr = sorted(ptr_ids, key=lambda i: (-degree[i], i))
+            chosen: list[str] = list(ranked_home[:3])
+            for pid in ranked_ptr:
+                if pid not in chosen:
+                    chosen.append(pid)
+            chosen_set = set(chosen)
+            omitted = [i for i in ranked_home + ranked_ptr if i not in chosen_set]
+            for cid in ordered(chosen):
+                add('card', pnode['id'], **_card_content(snapshot.cards[cid], snapshot,
+                                                         pointer_rows=pointer_rows, via=via_of.get(cid, 'home')))
+            if omitted:
+                pnode['more'] = [snapshot.cards[i].title for i in omitted]
+                pnode['more_count'] = len(omitted)
     return nodes
 
 
@@ -372,14 +411,23 @@ def assemble(packet: dict, candidate: dict, unresolved: dict, snapshot) -> dict:
     words = labels.explain(packet['language'])
     texts = {r['id']: r for r in candidate['nodes']}
     nodes = {n['id']: dict(n) for n in packet['nodes']}
+    overlap = None  # built on the first card that needs it, once for the page
     for nid, n in nodes.items():
         t = texts.get(nid) or {}
         n['explain'], n['recap'] = t.get('explain', ''), t.get('recap', '')
         if n['kind'] == 'group':
             n['title'] = t.get('title') or n.get('title') or words['group']
         if n['kind'] == 'card':
+            from . import membership
             card = snapshot.cards.get(n['card_id'])
-            n['flashcards'] = (flashcards_of(card.body) or [])[:4] if card else []
+            n['flashcards'] = list(flashcards_of(card.body) or []) if card else []
+            if card and not n.get('overlap_notice'):
+                if overlap is None:
+                    from . import merge
+                    overlap = membership.overlap_index(snapshot, merge.active_merges(getattr(snapshot, 'root', None)))
+                notice = membership.overlap_notice(card, snapshot, language=packet['language'], index=overlap)
+                if notice:
+                    n['overlap_notice'] = notice
         n['unresolved'] = unresolved.get(nid)
     root = packet['nodes'][0]['id']
 
@@ -508,6 +556,8 @@ def to_markdown(page: dict) -> str:
         n = page['nodes'][step['node']]
         if step['kind'] == 'card':
             out.append(f"{i}. **{w['card']} · {n['title']}**")
+            if n.get('overlap_notice'):
+                out.append(f"   - {n['overlap_notice']}")
             for line in _bridge_words(w, n):  # the cross-domain line of the way back up
                 out.append(f"   - {w['cross']}{w['qa_sep']}{line}")
             for fc in n.get('flashcards') or []:
@@ -541,7 +591,7 @@ details{border-left:2px solid var(--line);margin:8px 0 8px 4px;padding:2px 0 2px
 summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▸ ";color:var(--muted)}details[open]>summary::before{content:"▾ "}
 .kind{display:inline-block;font-size:.75rem;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:0 5px;margin-right:6px;vertical-align:1px}
 .title{font-weight:600}.where{color:var(--muted);font-size:.9rem}.explain{margin:4px 0}.recap{background:var(--soft);padding:6px 10px;border-radius:6px;margin:6px 0}
-.cross{color:var(--muted);font-size:.9rem;margin:6px 0}.seen{color:var(--muted);margin:6px 0}.warn{color:var(--warn);font-size:.9rem}.more{color:var(--muted);font-size:.9rem}a.ref{color:var(--accent);text-decoration:none;border-bottom:1px dotted}
+.cross{color:var(--muted);font-size:.9rem;margin:6px 0}.notice{color:var(--muted);font-size:.9rem;margin:6px 0}.seen{color:var(--muted);margin:6px 0}.warn{color:var(--warn);font-size:.9rem}.more{color:var(--muted);font-size:.9rem}a.ref{color:var(--accent);text-decoration:none;border-bottom:1px dotted}
 .step{border:1px solid var(--line);border-radius:10px;padding:16px;min-height:180px}.step.back{background:var(--soft)}.count{color:var(--muted);font-size:.9rem;margin-bottom:6px}
 .qa{margin:10px 0}.q{font-weight:600}.a{display:none;margin-top:4px}.a.on{display:block}.nav{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .nav button,.showa{border:1px solid var(--line);background:none;color:var(--fg);padding:6px 14px;border-radius:8px;cursor:pointer;font:inherit}
@@ -612,9 +662,11 @@ def to_html(page: dict) -> str:
                          for fc in n.get('flashcards') or [])
             if not qa:
                 qa = f'<div class="qa"><div class="a">{_html_text(page, n["explain"])}</div></div>'
+            notice_html = (f'<div class="notice">{esc(n["overlap_notice"])}</div>'
+                           if n.get('overlap_notice') else '')
             steps.append(f'<div class="step" hidden><div class="count">{esc(w["step"] % (i, total))}</div>'
                          f'<div><span class="kind">{esc(w["card"])}</span><b>{esc(n["title"])}</b></div>'
-                         f'{_html_cross(w, n)}{qa}{nav}</div>')
+                         f'{notice_html}{_html_cross(w, n)}{qa}{nav}</div>')
         else:
             steps.append(f'<div class="step back" hidden><div class="count">{esc(w["step"] % (i, total))}</div>'
                          f'<div class="q">↑ {esc(w["back"] % n["title"])}</div>'

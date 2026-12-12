@@ -1,9 +1,12 @@
 """Generated page text follows ``[cards] language`` (maps, HOME, entry block, review page).
 
-The Chinese map pages must stay byte-identical to what earlier versions wrote:
-``tests/fixtures/pages/moc_zh_golden.json`` was recorded by building
+The Chinese map pages must stay byte-identical to the recorded ones:
+``tests/fixtures/pages/moc_zh_golden.json`` was first recorded by building
 ``tests/moc_fixture.snapshot()`` with the package at a87a7a8, before the page
-text moved into :mod:`secondbrain.labels`.
+text moved into :mod:`secondbrain.labels`; it was recorded again when pillar
+pages stopped being cut by position (sections, pillar groups and the safety
+line, branch sb-ia-depth-20261212). The fixture is small, so these tests lower
+the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations
 
@@ -31,6 +34,11 @@ def use(language):
     config.activate(replace(config.Settings(), card_language=language))
 
 
+@pytest.fixture(autouse=True)
+def low_safety_line(monkeypatch):
+    monkeypatch.setattr(moc, 'SAFETY_ITEMS', 25)
+
+
 def literal_parts(template):
     """The fixed fragments of a %-format label (what must show up on a page)."""
     return [part for part in re.split(r'%[sdr]|%0\d+d', template) if part.strip()]
@@ -38,9 +46,9 @@ def literal_parts(template):
 
 #: Rows of :mod:`secondbrain.pointers` a map build has to be able to draw: a pointer to a card of the fixture, and
 #: one at a card the vault no longer holds (its line is a placeholder). The pillar is the fixture's first.
-POINTER_ROWS = ({'kind': 'pointer', 'into': 'c001', 'domain': 'da', 'into_sha': 'x',
+POINTER_ROWS = ({'kind': 'pointer', 'into': 'c001', 'domain': 'da',
                  'at': '2026-10-13T09:00:00+00:00'},
-                {'kind': 'pointer', 'into': 'gone_card', 'domain': 'da', 'into_sha': 'x',
+                {'kind': 'pointer', 'into': 'gone_card', 'domain': 'da',
                  'at': '2026-10-13T09:00:00+00:00'})
 
 
@@ -55,6 +63,7 @@ def built_pages(words):
     snapshot = with_strong_bridge(moc_fixture.snapshot(words), words)
     pillar = words['pillars'][0][0]
     rows = [{**row, 'pillar': pillar} for row in POINTER_ROWS]
+    rows.append({**POINTER_ROWS[0], 'pillar': words['flat'][1][0]})  # a pointer beside a pillar's own cards
     return {k: v.decode('utf-8') for k, v in moc.build_mocs(snapshot, pointers=rows).files.items()}
 
 
@@ -85,8 +94,8 @@ def test_english_map_pages_carry_no_chinese_text():
         assert not CJK.search(path + text), (path, CJK.findall(path + text))
     root = pages['20_MOCs/Example Map A.md']
     assert '## Pillars' in root and '## Related maps' in root and '- **(unknown)**' in root
-    assert '[other map: Example Map B]' in pages['20_MOCs/Example Map A/01Structure--02.md']
-    assert '[[10_Knowledge/db/c032.md|A/B compared]]' in pages['20_MOCs/Example Map A/01Structure--02.md']
+    assert '[other map: Example Map B]' in pages['20_MOCs/Example Map A/01Structure--03.md']
+    assert '[[10_Knowledge/db/c032.md|A/B compared]]' in pages['20_MOCs/Example Map A/01Structure--03.md']
 
 
 def test_without_a_config_file_pages_are_english():

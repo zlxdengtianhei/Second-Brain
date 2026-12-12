@@ -29,6 +29,8 @@ sb ingest <file> --domain <slug> --pillar "<pillar>"   # file the cards there (a
 
 To say where the cards of a source belong, add `--domain <slug>`, optionally with `--pillar "<pillar>"` and then `--topic "<topic>"` (the MCP tool `ingest_prepare` takes the same three arguments). The placement is frozen with the job, and retries keep it; `--retry` together with a placement flag is an error. If the source was frozen earlier with another placement, the job keeps that one, and `sb ingest` (or `ingest_prepare`) returns a `placement_note` that says so. The placement domain comes first among each chunk's candidate domains. Producers file cards there, unless a card's subject already has its own topic in the taxonomy (an algorithm, a data structure, another language); reviewers send back a card filed elsewhere without that reason. A domain, pillar or topic that does not exist is refused, and the error lists what exists; `--topic` must already be one of the pillar's `topics`. No command creates a topic: add its name under the pillar's `topics:` in `20_MOCs/_pillars/<MOC>.yaml`, or let `sb curate` propose it.
 
+On a map `sb flatten` has turned to sections (its pillars have no topics of their own), a new card's file stores its domain and pillar and no `topic:`; its pillar page lists it in the unsectioned part, and `sb regroup` sections the page when it grows past its lines. New topics are refused there. A map not yet flattened keeps its topics, and the topic a card is filed under, until `sb flatten`.
+
 ## Which models to use
 
 In host mode (`--executor host`, the plugin's default) the coding agent's own model does each step in a sub-agent: with Claude Code, Opus writes the cards and another Opus run reviews them. In API mode you set the two models in `[executor.producer]` and `[executor.reviewer]` ([configuration](configuration.md#executor-executorproducer-executorreviewer)). These are the readings for four set-ups:
@@ -416,7 +418,7 @@ Besides `produced`, `pending`, `needs_taxonomy`, `out_of_scope`, `new_topics`, `
 
 The list is made each time from the vault and the jobs; nothing new is stored. `sb status` gives the counts under `owner_items`.
 
-`sb status` also reports topic sizes under `topics`: the topics past one map page (25 cards), each with the `sb curate --domain <slug>` command for its domain; the number of curated topics that no card uses; and the number of cards filed under a topic their taxonomy does not list. For each topic past 25 cards, `sb curate` gets a proposal of how its cards group by the relations among them (`split_proposals`). It is only a hint: `sb curate` still decides, and no card changes. A group of fewer than 5 cards joins the group it links to most, or is listed as scattered; a group still past 25 cards says it needs a second round. The proposal needs the `curate` extra (`networkx`). On the 10 largest topics of a large vault, an independent reviewer found the proposed groups reasonable for 9.
+`sb status` also reports map pages under `pages`: the pages past a line (`over_line`; see [Explain](explain.md#when-a-page-grows) for the lines), each with the `sb regroup` command, and the empty sections, pillar groups and pillars (`retire`). For each heading past 40 items, and each unheaded pillar page past 25, `sb curate` gets a proposal of how its cards group by the relations among them (`split_proposals`). It is only a hint: `sb curate` still decides, and no card changes. A group of fewer than 5 cards joins the group it links to most, or is listed as scattered; a group still past 40 cards says it needs a second round. The proposal needs the `curate` extra (`networkx`). On the 10 largest topics of a large vault, an independent reviewer found the proposed groups reasonable for 9.
 
 ## Settings a job keeps
 
@@ -465,9 +467,9 @@ These commands use the same produce, review and gate pattern on cards that are a
 | `sb refresh` | previews the MOC pages that would change; `--apply` writes them. In a vault with MOC pages from elsewhere, the first `--apply` also adds the Breadcrumbs field `BC-list-note-field: down` to each page ([details](new-vault.md#4-check-and-generate-the-maps)) |
 | `sb classify --domain <slug>` | proposes pillar and topic for cards that have none (`--repair-invalid` for cards whose classification is no longer legal) |
 | `sb backlog` | runs classification over a whole domain or vault in batches |
-| `sb curate --domain <slug>` | proposes changes to the pillars and topics of existing domains; for a topic past 25 cards it gets a proposal of how to split it ([above](#what-waits-for-you)) |
+| `sb curate --domain <slug>` | proposes changes to the pillars and topics of existing domains; for a heading past 40 items it gets a proposal of how to split it ([above](#what-waits-for-you)) |
 | `sb relocate --source-job <job>` | moves cards to another domain when a classification review suggested it |
-| `sb repillar --advice <job>` | files cards under another pillar of their domain: a reviewed split advice, or cards named with `--ids … --to <pillar>` ([explain.md](explain.md#carrying-out-a-split-sb-repillar)) |
+| `sb repillar --plan <file>` | files cards under another pillar of their domain from a JSON plan or cards named with `--ids … --to <pillar>` ([explain.md](explain.md#carrying-out-a-manual-split-sb-repillar)) |
 | `sb domcreate --domain <slug> ...` | proposes a new domain from cards that already exist; a pillar its moves leave without cards is removed in the same transaction |
 | `sb resume --job <job>` | continues one of these jobs |
 | `sb export --domain <slug>` | writes one map's cards up as an article ([export.md](export.md)) |

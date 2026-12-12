@@ -166,10 +166,15 @@ def _is_math_chunk(chunk: str) -> bool:
     """
     if not chunk or ENUM_RE.match(chunk):
         return False
-    # Brace groups stay whole, so a chunk may contain spaces (`\mathbb{E}_{X\sim p}`).
-    # Empty the brace groups before the character check, or such a chunk counts as
-    # non-math and the whole formula loses its $.
-    probe = re.sub(r"\{[^{}]*\}", "{}", chunk)
+    # Brace groups stay whole, so a chunk may contain spaces (`\mathbb{E}_{X\sim p}`)
+    # or CJK inside `\text{...}` / `\frac{...}{...}`. Collapse nested brace groups before
+    # the character check, or such a chunk counts as non-math and the whole formula loses its $.
+    probe = chunk
+    while True:
+        collapsed = re.sub(r"\{[^{}]*\}", "{}", probe)
+        if collapsed == probe:
+            break
+        probe = collapsed
     if not MATH_CHUNK_RE.match(probe):
         return False
     if "_" in chunk or "^" in chunk or LATEX_CMD.search(chunk):
@@ -246,6 +251,10 @@ def _brace_run(m: re.Match, as_tex: bool) -> str:
         return m.group(0)
     if sign == "_" and (re.match(r"\d+[A-Za-z]", run) or re.search(r"[a-z][A-Z]", run)):
         return m.group(0)
+    # Transpose/conjugate operator `T`/`H` followed by a single variable (`w^Tx`, `W^TX`, `A^Hx`)
+    # follows TeX's one-token rule: `w^T` times `x`, not `w` to the power `Tx`.
+    if sign == "^" and re.fullmatch(r"[TH][a-zA-Z]", run):
+        return m.group(0)
     if as_tex and following == "^" and not re.fullmatch(r"[a-z]{3,}|[A-Z]{3,}", run):
         return m.group(0)
     return f"{sign}{{{run}}}"
@@ -302,6 +311,50 @@ def _latexify_math(expr: str, as_tex: bool) -> str:
     # Nothing to do after commands such as \theta followed by }; the braces after \frac and
     # similar commands are already in the source text
     return expr
+
+
+_FRAC_CMD = re.compile(r"\\(?:d|t)?frac(?![A-Za-z])")
+
+
+def _balanced_group_end(text: str, start: int) -> int | None:
+    """Index just past the balanced `{...}` group starting at ``start``, or None."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+    return None
+
+
+def _opaque_spans(plain: str) -> list[tuple[int, int]]:
+    """Spans inside a line that stay part of a math segment even when they hold CJK characters.
+
+    Covers ``\\text{}``, ``\\mathrm{}``, ``\\mathbf{}``, ``\\mathit{}``, ``\\operatorname{}``,
+    and ``\\frac{...}{...}`` (including ``\\dfrac`` / ``\\tfrac`` and nested brace groups), so
+    CJK words inside fractions or labels are not split by segment boundaries.
+    """
+    opaque: list[tuple[int, int]] = [(m.start(), m.end()) for m in TEXTLIKE_CMD.finditer(plain)]
+    for m in _FRAC_CMD.finditer(plain):
+        pos = m.end()
+        while pos < len(plain) and plain[pos] == " ":
+            pos += 1
+        end1 = _balanced_group_end(plain, pos)
+        if end1 is None:
+            continue
+        pos = end1
+        while pos < len(plain) and plain[pos] == " ":
+            pos += 1
+        end2 = _balanced_group_end(plain, pos)
+        if end2 is None:
+            continue
+        opaque.append((m.start(), end2))
+    return opaque
 
 
 def _split_outside_braces(seg: str) -> list[str]:
@@ -396,12 +449,9 @@ def normalize_math(line: str) -> tuple[str, int]:
     for s, e in spans:
         for i in range(s, min(e, len(plain))):
             mask[i] = False
-    # The content of `\text{}`, `\mathrm{}` and `\operatorname{}` is part of the formula,
-    # even when it is CJK text. Otherwise CJK characters act as segment boundaries, split
-    # `C(\text{…},\text{…})` with CJK words inside, and put a $ inside the braces.
-    opaque: list[tuple[int, int]] = []
-    for m in TEXTLIKE_CMD.finditer(plain):
-        opaque.append((m.start(), m.end()))
+    # The content of `\text{}`, `\mathrm{}`, `\operatorname{}` and `\frac{...}{...}` stays part
+    # of the formula even when it holds CJK text, so CJK characters do not split the braces.
+    opaque = _opaque_spans(plain)
     for i, ch in enumerate(plain):
         if not mask[i]:
             continue

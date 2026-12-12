@@ -1,11 +1,15 @@
-"""`sb flatten`: move a map to three levels (domain, pillar, card).
+"""`sb flatten`: move a map to three levels (domain, pillar, card), its topics kept as the pillars' sections.
 
-Each pillar of the map loses its topics: its cards then stand directly under it (:mod:`secondbrain.levels`). The
-command changes only what that takes, in one recoverable transaction: the ``topics`` lists of the taxonomy file,
-the ``topic`` line of each classified card of the map (every other byte of the card stays), the ``topic`` of
-their registry notes, and the generated map pages (rebuilt; a pillar page the new map no longer has is removed).
-It makes no judgement of meaning, so it asks no model: the topics a card was filed under are kept in the result
-(``topics_before``), and `sb recover --rollback <job>` puts every byte back. Without ``apply`` it only plans.
+Each pillar of the map loses its topics: its cards then stand directly under it (:mod:`secondbrain.levels`), and
+each topic becomes a section of the pillar, listed by card id in the taxonomy file (in the taxonomy's topic order;
+a card filed under a topic the taxonomy does not list, such as a number YAML read from ``topic: 1.10``, gets a
+section of that name after them). The pillar page keeps its headings; only where they are stored changes: the
+taxonomy, not the card. The command changes only what that takes, in one recoverable transaction: the ``topics``
+lists and ``sections`` of the taxonomy file, the ``topic`` line of each classified card of the map (every other byte
+of the card stays), the ``topic`` of their registry notes, and the generated map pages (rebuilt; a pillar page the
+new map no longer has is removed). It makes no judgement of meaning, so it asks no model: the topics a card was
+filed under are kept in the result (``topics_before``), and `sb recover --rollback <job>` puts every byte back.
+Without ``apply`` it only plans.
 
 Cards without a valid pillar keep their frontmatter; they stay on the map's unclassified page, as before.
 """
@@ -75,14 +79,22 @@ def referrers(root: Path, removed: list[str], written: dict) -> dict:
     return {page: sorted(files) for page, files in found.items() if files}
 
 
+def _section_name(topic) -> str | None:
+    """A stored topic as a section name (YAML may have read ``1.10`` as a number); ``None`` for none."""
+    if topic is None or isinstance(topic, bool):
+        return None
+    text = str(topic).strip()
+    return text or None
+
+
 def _job_id(moc: str, fingerprint: str) -> str:
     return 'flatten-' + digest(json.dumps([moc, fingerprint], ensure_ascii=False).encode('utf-8'))[:16]
 
 
 def plan(root: Path, domain: str) -> dict:
-    """The changes that move ``domain``'s map to three levels, and what they do."""
+    """The changes that move ``domain``'s map to three levels, and what they do (staged via :mod:`secondbrain.placement`)."""
+    from . import placement, pointers as pointer_store
     root = Path(root)
-    lay = layouts.of(root)
     snapshot = read_snapshot(root)
     writable_snapshot(snapshot)
     domains = snapshot.catalog.get('domains') or {}
@@ -102,13 +114,11 @@ def plan(root: Path, domain: str) -> dict:
             p['topics'] = [p['name']]
     pillars = {p['name']: p for p in flat['pillars'] if isinstance(p, dict) and isinstance(p.get('name'), str)}
 
-    changes, topics_before, unclassified = [], {}, []
-    rel = lay.taxonomy_path(moc)
-    before = read_bytes(root, rel)
-    after = _serialise_taxonomy(flat)
-    if before != after:
-        changes.append(Change(rel, None if before is None else digest(before), after))
-    updated = dict(snapshot.cards)
+    topics_before, unclassified = {}, []
+    move_objs: list[placement.Move] = []
+    # the topic each card (or pointer) was filed under, per four-level pillar: it becomes that pillar's section
+    filed: dict[str, dict[str, list]] = {name: {t: [] for t in dict.fromkeys(ts)}
+                                         for name, ts in topics_by_pillar.items()}
     for card in sorted((c for c in snapshot.cards.values() if c.domain in sharing), key=lambda c: c.path):
         stored, _ = parse_note(card.raw)
         if stored.get('pillar') not in pillars:
@@ -116,51 +126,60 @@ def plan(root: Path, domain: str) -> dict:
             continue
         if 'topic' not in stored:
             continue
-        raw = patch_frontmatter(card.raw, {'topic': DELETE})
-        fm, body = parse_note(raw)
-        if body != card.body or {k: v for k, v in stored.items() if k != 'topic'} != fm:
-            raise ValueError(f'removing the topic would change more of the card than its topic line: {card.id}')
         topics_before[card.id] = stored.get('topic')
-        changes.append(Change(card.path, card.sha256, raw))
-        updated[card.id] = replace(card, raw=raw, fm=with_topic(fm, pillars), sha256=digest(raw))
-    registry_raw = read_bytes(root, lay.registry)
-    if registry_raw is not None and topics_before:
-        data = json.loads(registry_raw)
-        notes = data.get('notes') if isinstance(data, dict) else None
-        if isinstance(notes, list):
-            for i, note in enumerate(notes):
-                if isinstance(note, dict) and note.get('id') in topics_before and 'topic' in note:
-                    notes[i] = {k: v for k, v in note.items() if k != 'topic'}
-            registry_after = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-            if registry_after != registry_raw:
-                changes.append(Change(lay.registry, digest(registry_raw), registry_after))
-    projected = replace(snapshot, cards=updated, taxonomies={**snapshot.taxonomies, moc: flat})
-    projection = build_mocs(projected, affected_domains=set(sharing))
-    pages = projection_changes(root, projection)
-    changes.extend(pages)
-    stale = stale_pages(root, moc, projection)
-    changes.extend(stale)
-    removed = [c.relative_path for c in stale]
-    return {'snapshot': snapshot, 'changes': changes, 'moc': moc, 'domains': sharing,
-            'job_id': _job_id(moc, snapshot.fingerprint),
+        if stored['pillar'] in filed and _section_name(stored.get('topic')):
+            filed[stored['pillar']].setdefault(_section_name(stored['topic']), []).append(card.id)
+        move_objs.append(placement.Move(card.id, card.domain, stored['pillar'], stored['pillar']))
+
+    # Also clear stored topic on any cross-domain pointer in this flattened map
+    ptr_moves: list[placement.PointerMove] = []
+    for row in pointer_store.load(root):
+        if row.get('domain') in sharing and row.get('pillar') in pillars and 'topic' in row:
+            ptr_moves.append(placement.PointerMove(row['domain'], row['pillar'], row['pillar'], row['into']))
+            if row['pillar'] in filed and _section_name(row.get('topic')):
+                filed[row['pillar']].setdefault(_section_name(row['topic']), []).append(row['into'])
+    for name, by_topic in filed.items():
+        kept = [s for s in pillars[name].get('sections') or [] if isinstance(s, dict)]
+        taken = {s.get('name') for s in kept}
+        pillars[name]['sections'] = kept + [{'name': t, 'cards': ids} for t, ids in by_topic.items() if t not in taken]
+
+    pplan = placement.plan(
+        snapshot,
+        moves=move_objs,
+        pointer_moves=ptr_moves,
+        taxonomy_overrides={moc: flat},
+        reason=f'flatten {domain}',
+        rebuild_entries=False,
+        review_page_mode='none',
+        rebuild_all_mocs=False,
+        affected_domains=tuple(sharing),
+        only_placement_lines=True,
+    )
+    job = _job_id(moc, snapshot.fingerprint)
+    staged = placement._stage(root, pplan, snapshot=snapshot, job_id=job, record_log=bool(move_objs or ptr_moves))
+    return {'snapshot': snapshot, 'changes': staged.changes, 'moc': moc, 'domains': sharing,
+            'job_id': job, 'placement_plan': pplan,
             'report': {'moc': moc, 'domains': sharing, 'pillars': len(pillars),
                        'pillars_flattened': len(topics_by_pillar), 'topics_removed': topics_by_pillar,
+                       'sections_written': {n: len(pillars[n]['sections']) for n in filed},
                        'cards_changed': len(topics_before), 'cards_unclassified_kept': unclassified,
-                       'pages_written': len(pages), 'pages_removed': removed,
-                       'topics_before': topics_before, 'projection_issues': projection.issues}}
+                       'pages_written': staged.pages_written, 'pages_removed': staged.pages_removed,
+                       'topics_before': topics_before, 'projection_issues': staged.projection.issues}}
 
 
 def run(root: Path, *, domain: str, apply: bool = False, job_id: str | None = None) -> dict:
-    """Plan, or with ``apply`` write, the move of ``domain``'s map to three levels."""
+    """Plan, or with ``apply`` write, the move of ``domain``'s map to three levels via :mod:`secondbrain.placement`."""
+    from . import placement
     p = plan(root, domain)
     report = p['report']
     job = job_id or p['job_id']
-    if not apply:
-        return {'status': 'planned', 'job_id': job, 'changed_files': len(p['changes']),
-                'paths': [c.relative_path for c in p['changes']], **report}
-    if not p['changes']:
+    record_log = bool(p['placement_plan'].moves or p['placement_plan'].pointer_moves)
+    res = placement.apply(root, p['placement_plan'], job_id=job, dry_run=not apply,
+                          snapshot=p['snapshot'], record_log=record_log)
+    if res.status == 'planned':
+        return {'status': 'planned', 'job_id': job, 'changed_files': res.changed_files,
+                'paths': list(res.paths), **report}
+    if res.status == 'unchanged':
         return {'status': 'unchanged', 'job_id': job, **report}
-    checks = snapshot_checks(p['snapshot'], p['changes'])
-    tx = apply_changes(root, job, p['changes'], checks=checks)
-    return {'status': 'applied', 'job_id': job, 'changed_files': len(tx.get('paths') or []),
-            'rollback': f'sb recover {job} --rollback', **report}
+    return {'status': 'applied', 'job_id': job, 'changed_files': res.changed_files,
+            'rollback': res.rollback, **report}

@@ -76,11 +76,30 @@ def test_sb_bridges_upgrade_plans_then_applies_then_undoes(tmp_path, capsys):
 
 # --- strong for a judged extends, weak otherwise, and the undo of written bridges --------------------------------
 
-def test_an_extends_across_two_domains_gets_the_strong_bridge_and_status_counts_it(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
+def _make_strong_bridge_pair(tmp_path):
+    """Create a vault with two distinct cross-domain cards joined by an explicit ``same_concept_as`` relation."""
+    from secondbrain.vault import patch_frontmatter
+    root, result = one_chunk(tmp_path, 'distinct')
     assert result['status'] == 'applied'
-    [bridge] = result['bridges']
-    assert bridge['type'] == 'same_concept_as'
+    [produced] = result['produced']
+    narrow = produced['id']
+    snap = read_snapshot(root)
+    for cid, target in ((narrow, EXISTING), (EXISTING, narrow)):
+        card = snap.cards[cid]
+        rels = [
+            ({**r, 'type': 'same_concept_as'} if r.get('target') == target else r)
+            for r in (card.fm.get('relations') or [])
+        ]
+        if not any(r.get('target') == target for r in rels):
+            rels.append({'type': 'same_concept_as', 'target': target, 'note': 'same concept'})
+        raw = patch_frontmatter(card.raw, {'relations': rels})
+        raw = raw.replace(b'similar_to::', b'same_concept_as::')
+        (root / card.path).write_bytes(raw)
+    return root, narrow
+
+
+def test_cross_domain_same_concept_as_relation_is_counted_as_strong_in_status(tmp_path):
+    root, _ = _make_strong_bridge_pair(tmp_path)
     cross = service.Service(root).status()['cross_domain']
     assert (cross['bridges'], cross['strong'], cross['weak'], cross['strong_type']) == (1, 1, 0, True)
 
@@ -110,9 +129,7 @@ def test_retype_unjudged_leaves_a_judged_pair_and_one_domain_alone():
 
 
 def test_the_undo_turns_written_strong_bridges_weak_on_both_ends(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
-    [produced] = result['produced']
-    narrow = produced['id']
+    root, narrow = _make_strong_bridge_pair(tmp_path)
     before = read_snapshot(root).cards
     assert any(r['type'] == 'same_concept_as' for r in before[narrow].fm['relations'])
     plan = bridgetypes.run(root, undo=True)
@@ -127,11 +144,11 @@ def test_the_undo_turns_written_strong_bridges_weak_on_both_ends(tmp_path):
         assert 'same_concept_as::' not in cards[cid].body
     assert any(r['type'] == 'similar_to' and r['target'] == EXISTING for r in cards[narrow].fm['relations'])
     assert 'similar_to::' in cards[narrow].body
-    # the bridge rows follow, and the retyping is not taken for a change of what the canonical card says
+    # pointers.jsonl only keeps POINTER rows (no retired BRIDGE rows)
     rows = pointers.load(root)
-    assert [r['type'] for r in rows if r['kind'] == 'bridge'] == ['similar_to']
+    assert rows == []
     cross = service.Service(root).status()['cross_domain']
-    assert (cross['strong'], cross['weak'], cross['waiting'], cross['strong_type']) == (0, 1, 0, False)
+    assert (cross['strong'], cross['weak'], cross['strong_type']) == (0, 1, False)
     validate_catalog(catalog_of(root))
     assert read_snapshot(root).cards[narrow].domain == OTHER_DOMAIN
 
@@ -149,8 +166,7 @@ def test_status_says_when_the_catalog_cannot_hold_a_strong_bridge(tmp_path):
 
 
 def test_a_map_page_tells_a_strong_bridge_from_a_weak_one(tmp_path):
-    root, result = one_chunk(tmp_path, 'extends')
-    assert result['status'] == 'applied'
+    root, _ = _make_strong_bridge_pair(tmp_path)
     texts = [v.decode('utf-8') for v in build_mocs(read_snapshot(root)).files.values()]
     lines = [line for text in texts for line in text.splitlines()]
     strong = [line for line in lines if 'same_concept_as→' in line]

@@ -14,7 +14,6 @@ import pytest
 
 from secondbrain import jobs, review_notes
 from secondbrain.export import pipeline as export
-from secondbrain.pipelines import split
 from secondbrain.runner import prompt
 from tests.ingest_helpers import first_candidate, first_review, repair_candidate, repair_review
 from tests.test_review_rules import run, with_rows, written
@@ -105,32 +104,7 @@ def test_notes_in_the_old_form_are_refused_by_name_and_asked_again(tmp_path):
                                        state=state)
 
 
-# --- the split reviewer and the export reviewer take the same rule -------------------------------------------------
-def test_a_split_review_that_accepts_with_a_blocking_note_is_a_revise():
-    note = {'category': 'quote', 'text': 'the second source quote is not in the chunk'}
-    out = split.validate_review({'decision': 'accept', 'restates': False, 'reason': 'ok', 'notes': [note]})
-    assert out['decision'] == 'revise' and out['blocking'] == 'quote' and out['turned']['note'] == note
-    minor = {'decision': 'accept', 'restates': False, 'reason': 'ok', 'notes': [{'category': 'minor', 'text': 't'}]}
-    assert split.validate_review(copy.deepcopy(minor)) == minor
-    with pytest.raises(ValueError, match=r'notes\[0\] must be an object, not str'):
-        split.validate_review({'decision': 'accept', 'restates': False, 'reason': 'ok', 'notes': ['t']})
-    with pytest.raises(ValueError, match=r'notes\[0\].category must be one of'):
-        split.validate_review({'decision': 'accept', 'restates': False, 'reason': 'ok', 'notes': [{'text': 't'}]})
-
-
-def test_a_split_card_accepted_with_a_fact_note_each_round_stays_pending(tmp_path):
-    from tests.test_patch_set import job, producer, reviewer, run as run_job, unchanged
-    root, job_id, before = job(tmp_path, n_props=11)
-    seen = []
-    done = run_job(root, job_id, reviewer(split_review=lambda p: {
-        'decision': 'accept', 'restates': False, 'reason': 'ok', 'notes': [WRONG]}), producer(seen=seen))
-    assert [t.chunk for t in seen] == ['sp01', 'sp01.r1', 'sp01.r2']
-    assert done['status'] == 'partial' and [p['slug'] for p in done['pending']] == ['lantern-queue']
-    assert [(t['slot'], t['category']) for t in done['notes_turned']] == [
-        ('sp01', 'fact'), ('sp01.r1', 'fact'), ('sp01.r2', 'fact')]
-    assert unchanged(root, before)
-
-
+# --- the export reviewer takes the same rule -----------------------------------------------------------------------
 def test_an_export_paragraph_accepted_with_a_blocking_note_goes_back():
     note = {'category': 'fact', 'text': 'the paragraph says 30%; the card says 20%'}
     out = export._validate_review({}, {'items': [
@@ -149,7 +123,7 @@ def test_an_export_paragraph_accepted_with_a_blocking_note_goes_back():
 
 def test_every_reviewer_prompt_that_asks_for_notes_has_the_one_definition():
     """R-07: one definition, the same words in each prompt."""
-    for name in ('review_cards.md', 'review_split.md', 'export_review.md', 'export_smooth_review.md'):
+    for name in ('review_cards.md', 'export_review.md', 'export_smooth_review.md'):
         text = prompt(name)
         assert review_notes.definition() in text and review_notes.PLACEHOLDER not in text, name
     assert all(f'`{k}`' in review_notes.definition() for k in review_notes.CATEGORIES)
@@ -164,5 +138,5 @@ def test_the_definition_says_each_proposition_must_be_right_by_itself():
     assert review_notes.definition().count(review_notes.ON_ITS_OWN) == 1
     for words in ('read on its own', 'is `fact`', '`unreadable`', 'no reason to call it `minor`'):
         assert words in review_notes.ON_ITS_OWN
-    for name in ('review_cards.md', 'review_split.md', 'export_review.md', 'export_smooth_review.md'):
+    for name in ('review_cards.md', 'export_review.md', 'export_smooth_review.md'):
         assert prompt(name).count(review_notes.ON_ITS_OWN) == 1, name

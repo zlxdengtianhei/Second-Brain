@@ -21,47 +21,68 @@ sb flatten --domain <slug> --apply    # one recoverable transaction
 sb recover <job> --rollback           # every byte back
 ```
 
-The command changes only the `topics` lists, the `topic` line of each classified card (every other byte of the card
-stays), the `topic` of their registry notes, and the map pages. A pillar page the new map no longer has is removed;
+Each topic becomes a section of its pillar, listed by card id in the taxonomy file, so the pillar page keeps its
+headings. The command changes only the `topics` lists and `sections` of the taxonomy file, the `topic` line of each
+classified card (every other byte of the card stays), the `topic` of their registry notes, and the map pages. A pillar page the new map no longer has is removed;
 its bytes stay in the rollback journal. The result lists `topics_before` per card.
 
-## When a pillar grows
+## When a page grows
 
-`sb status` lists a three-level pillar from 50 cards (`topics.oversize` with `level: pillar`), with a proposal of how
-its cards group by their relations (the method of the topic split proposals). 40 cards stay together. The number
-is a reference for looking again, not a limit.
+The lines are on the generated page, not on how deep the map is (`secondbrain.pagelines`): a page without headings
+reads well up to 25 items; a page with headings, up to 15 headings of at most 40 items each. A page is not cut into
+numbered parts by position; only past a safety line of 400 items is it cut, between sections (a section is cut
+inside only when it alone holds more, reported as `section_over_safety_line`), each part titled and linked by its
+first and last section, and `sb refresh` reports that (`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
 
-Whether it should split, and how, depends on what the cards say. `sb advise` asks a model:
+`sb status` lists the pages past a line under `pages.over_line` (worst first, with the `sb regroup` command), and
+the empty sections, pillar groups and pillars under `pages.retire`. `sb regroup` runs the closed loop (plan + atomic
+apply via `placement`), from the cheapest remedy up:
 
 ```bash
-sb advise --pillar <pillar> [--domain <domain>] --executor api
+sb regroup --scan                                              # pages past a line
+sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
+sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
-The program freezes the evidence: the domain's question and pillars, the pillar's `why`, its cards in the groups of
-the proposal (title and essence), and for each group how many of its links stay inside, go to the other groups, to
-other pillars and to other domains. The writer of `sb explain` answers `keep`, `split_pillars` (the groups put into
-a few new pillars of the domain, each with a name and what it answers) or `new_domain` (some groups leave for a new
-domain, with its question), with an argument citing the evidence; the program checks the answer (every group in one
-pillar, no name taken by another pillar or domain), and the reviewer of `sb explain` judges it against the evidence.
-Nothing is split: the advice is kept with the job, and `sb status` shows it in the pillar's `topics.oversize` entry
-(`advice`) until the pillar's cards or links change; before that the entry names the command (`advise`). The vault
-grows sideways (pillars into pillars, a part into a new domain) and keeps three levels.
+**Under `--executor host`** (the plugin's default), `sb regroup` hands the plan and its review to the host's
+sub-agents like any job: answer each run with `sb job submit`, then `sb regroup --job <id> [--apply]`. That serves
+`section` (a pillar page sections can hold, a map's root page) and `keep`. A split (`split_pillars`) or a new domain
+needs the name smell check inside the run, which a hand-off cannot answer. So on a page past what sections hold (more
+than 400 items) the run is refused before any plan is written, and a split given with `--plan` or continued with
+`--job` under host is refused the same way. For those pages, set `[executor.reviewer]` in the config file
+(`$SECONDBRAIN_CONFIG`, else `~/.config/secondbrain/config.toml`) to a model of another family than
+`[executor.producer]`, and run with `--executor api`; `sb regroup` reads `[explain.reviewer]`, then
+`[export.reviewer]`, first when they are set ([configuration.md](configuration.md#regroup)).
 
-### Carrying out a split: `sb repillar`
+The program freezes the evidence: the page's size and the lines it is past, the domain's question and pillars, the
+pillar's `why`, all member cards (home cards plus cross-domain pointers, title, essence and current section; on a sectioned page the cards in no section are listed as one more section, "(in no section)", which a split can take whole), and
+Louvain hint groups. The model answers one decision:
 
-`sb repillar` files cards under another pillar of their own domain. It carries out a reviewed `split_pillars` advice,
-or moves cards the owner names:
+- `section`: headings on the page (a pillar's sections, a map's pillar groups), written to the taxonomy file only;
+- `split_pillars` or `new_domain`: only when sections cannot hold the page (more than 15 × 40 × 0.8 = 480 items, real sections not being all full, and never more than the 400-item safety line, past which a page is cut however it is sectioned); each current
+  section follows its cards. Before either runs, the **name smell check**: another model family gets only the new
+  names and their one-line why and files a sample of the cards under them (10 per name, or all); below
+  `[regroup] smell_pass` (0.8) the groups become sections of the page instead, or `keep` when sections cannot hold
+  them, with the reason recorded;
+- `keep`: with a reason and `revisit_when`.
+
+The answer is validated (no catch-all names, every member placed once, the resulting pages within their lines, no
+skipped step), reviewed, and applied atomically via `placement`; `placement_log.jsonl` records what the structure
+change did.
+
+### Carrying out a manual split: `sb repillar`
+
+`sb repillar` files cards under another pillar of their own domain from explicit `--ids` or a JSON `--plan`:
 
 ```sh
-sb repillar --advice <job>                                   # plan: the advice's groups into its new pillars
-sb repillar --advice <job> --apply                           # one recoverable transaction
 sb repillar --ids <id> <id> --to <pillar> [--why "<text>"]   # by hand; a new pillar needs --why
 sb repillar --plan <file.json>                               # {"pillars": [{"name", "why", "ids"}]}
+sb repillar --plan <file.json> --apply                       # one recoverable transaction
 sb recover <job> --rollback                                  # every byte back
 ```
 
-It takes an advice only when its review accepted it and while the pillar's cards and links are the ones it judged;
-otherwise it names the `sb advise` command to ask again. A card that no group took (`scattered`) stays where it was
+It carries out a manual move or a plan file via `placement`. A card that no group took (`scattered`) stays where it was
 (`kept_in_place`). The command judges no meaning and asks no model. One transaction changes only: the `pillar` line
 of each moved card (and its `topic` line, when it had one; every other byte stays, and the plan checks the card line
 by line), the same fields of the registry notes, the taxonomy file, the map pages, `HOME.md`, and today's review page

@@ -13,13 +13,46 @@ ignores. The diagram section is filled only from the diagram step's output
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 
 import yaml
 
 from . import levels
-from .rendering import normalize_markdown
+from .rendering import normalize_markdown, normalize_math
+
+#: Frontmatter keys that encode a card's current vault placement rather than its knowledge content.
+PLACEMENT_KEYS = frozenset({'domain', 'pillar', 'topic'})
+
+
+def content_digest(raw: bytes | str) -> str:
+    """Content sha256 of a card independent of its vault placement.
+
+    Removes ``domain``, ``pillar`` and ``topic`` from frontmatter (and normalizes the
+    domain-scoped ``flashcards/<domain>`` tag to ``flashcards``) before hashing the
+    canonical frontmatter plus body. Moving a card between pillars or domains keeps
+    :func:`content_digest` strictly unchanged; editing the body, title, propositions,
+    essence, relations, sources or non-placement metadata always changes it.
+    """
+    from .vault import parse_note
+    data = raw.encode('utf-8') if isinstance(raw, str) else bytes(raw)
+    fm, body = parse_note(data)
+    domain = fm.get('domain') if isinstance(fm.get('domain'), str) else None
+    domain_tag = f'flashcards/{domain}' if domain else None
+    norm_fm: dict = {}
+    for k, v in fm.items():
+        if k in PLACEMENT_KEYS:
+            continue
+        if k == 'tags' and domain_tag is not None:
+            if isinstance(v, list):
+                v = ['flashcards' if t == domain_tag else t for t in v]
+            elif v == domain_tag:
+                v = 'flashcards'
+        norm_fm[k] = v
+    canonical = json.dumps(norm_fm, sort_keys=True, ensure_ascii=False, default=str) + '\n---\n' + body
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 HEADINGS = {
     'zh': {'essence': '本质', 'propositions': '命题', 'diagram': '图',
@@ -95,6 +128,11 @@ def _one_line(text: str) -> str:
     string literal, or input such as ``3  10 -2`` read with ``split()``).
     """
     return re.sub(r'[ \t]*(?:\r\n|\r|\n)+[ \t]*', ' ', str(text)).strip()
+
+
+def _patch_line(text: str) -> str:
+    """One-line card text with LaTeX math normalized idempotently (preserves ``$...$`` and repairs bare math)."""
+    return normalize_math(_one_line(text))[0]
 
 
 def render_body(fields: dict, relations: list[Relation], *, language: str = 'en',
@@ -226,7 +264,7 @@ def add_related(body: str, relations: list[Relation], *, language: str = 'en',
 
 #: How much of a card a model is shown, least to most. ``title``: id and title (a topic's shelf);
 #: ``brief``: also domain, pillar, topic and the essence (cut to :data:`ESSENCE_CHARS`); ``full``: also every
-#: proposition and every review card, question and answer (what a duplicate judgement and a merge read);
+#: proposition (review cards are decoupled from duplicate judgement and omitted unless ``include_flashcards=True``);
 #: ``body``: the whole card body. Every packet takes existing cards through :func:`view`.
 VIEWS = ('title', 'brief', 'full', 'body')
 ESSENCE_CHARS = 300
@@ -291,12 +329,14 @@ def flashcards_of(body: str) -> list[dict] | None:
     return out
 
 
-def view(card, level: str) -> dict:
+def view(card, level: str, *, include_flashcards: bool = False) -> dict:
     """``card`` (a vault card) as a model sees it at ``level``, one of :data:`VIEWS`.
 
-    Every level holds the ones before it. At ``full``, a card whose
-    propositions or review cards are not in sb format shows the start of its
-    body instead (``format: legacy``).
+    Every level holds the ones before it. At ``full``, review cards are excluded by
+    default so duplicate/overlap judgement reads knowledge propositions only; pass
+    ``include_flashcards=True`` when a caller explicitly needs review cards. A card
+    whose propositions (or review cards when included) are not in sb format shows
+    the start of its body instead (``format: legacy``).
     """
     if level not in VIEWS:
         raise ValueError(f'view level must be one of {", ".join(VIEWS)}, got {level!r}')
@@ -305,14 +345,21 @@ def view(card, level: str) -> dict:
         return out
     fm = card.fm or {}
     out.update(domain=card.domain, pillar=fm.get('pillar'), topic=fm.get('topic'), essence=essence_of(card.body))
+    if fm.get('split_from'):
+        out['split_from'] = fm['split_from']
     if level == 'brief':
         return out
     if level == 'body':
         return {**out, 'body': card.body}
-    props, flashcards = propositions_of(card.body), flashcards_of(card.body)
-    if props is None or flashcards is None:
+    props = propositions_of(card.body)
+    if props is None:
         return {**out, 'format': 'legacy', 'excerpt': card.body[:LEGACY_CHARS]}
-    return {**out, 'propositions': props, 'flashcards': flashcards}
+    if include_flashcards:
+        flashcards = flashcards_of(card.body)
+        if flashcards is None:
+            return {**out, 'format': 'legacy', 'excerpt': card.body[:LEGACY_CHARS]}
+        return {**out, 'propositions': props, 'flashcards': flashcards}
+    return {**out, 'propositions': props}
 
 
 def view_chars(shown: dict) -> int:
@@ -337,17 +384,16 @@ class PatchLost(PatchRefused):
 def patchable(body: str) -> str | None:
     """Why an existing card cannot take propositions and review cards, or None.
 
-    Its propositions must be numbered ``- P1.`` ... in order and every line of
-    its review-card section must hold ``::``; both sections must be there.
+    Its propositions must be numbered ``- P1.`` ... in order. A missing review-card
+    section is allowed (review cards can be appended freely); when present, every
+    non-empty line of it must hold ``::``.
     """
     parts = sections(body)
     if _section(parts, 'propositions') is None:
         return 'it has no propositions section'
     if propositions_of(body) is None:
         return 'its propositions are not numbered - P1., - P2. ... in order'
-    if _section(parts, 'flashcards') is None:
-        return 'it has no review-card section'
-    if flashcards_of(body) is None:
+    if _section(parts, 'flashcards') is not None and flashcards_of(body) is None:
         return 'a line of its review cards has no ::'
     return None
 
@@ -370,7 +416,7 @@ def patch(raw: bytes, *, taken: dict, add_props=(), replace_props=None, add_flas
     anything else.
 
     ``taken`` is the patch the card takes, as it was given (``propositions``,
-    ``flashcards``, ``replace``, ``flashcard_replace``): before the bytes are
+    ``flashcards``, ``replace``): before the bytes are
     returned, every item of it must be in the patched card, or be the same as one
     of its items (:func:`secondbrain.pipelines.source_check.lost`); else
     :class:`PatchLost`. The one function that writes an existing card's knowledge
@@ -402,15 +448,23 @@ def patch(raw: bytes, *, taken: dict, add_props=(), replace_props=None, add_flas
     start, end = section_range(h['propositions'])
     numbered = [i for i in range(start + 1, end) if _PROPOSITION.match(lines[i].strip())]
     for number, text in replace_props.items():
-        lines[numbered[number - 1]] = f'- P{number}. {_one_line(text)}'
-    fresh = [f'- P{n}. {_one_line(t)}' for n, t in enumerate(add_props, len(props) + 1)]
+        lines[numbered[number - 1]] = f'- P{number}. {_patch_line(text)}'
+    fresh = [f'- P{n}. {_patch_line(t)}' for n, t in enumerate(add_props, len(props) + 1)]
     lines[end:end] = fresh
     if add_flashcards or replace_flashcards:
-        start, end = section_range(h['flashcards'])
-        asked = [i for i in range(start + 1, end) if lines[i].strip()]  # one review card a line (patchable)
-        for number, card in replace_flashcards.items():
-            lines[asked[number - 1]] = f'{_one_line(card["q"])}::{_one_line(card["a"])}'
-        lines[end:end] = [f'{_one_line(c["q"])}::{_one_line(c["a"])}' for c in add_flashcards]
+        fc_heading = f'## {h["flashcards"]}'
+        if any(line.rstrip() == fc_heading for line in lines):
+            start, end = section_range(h['flashcards'])
+            asked = [i for i in range(start + 1, end) if lines[i].strip()]  # one review card a line (patchable)
+            for number, card in replace_flashcards.items():
+                lines[asked[number - 1]] = f'{_patch_line(card["q"])}::{_patch_line(card["a"])}'
+            lines[end:end] = [f'{_patch_line(c["q"])}::{_patch_line(c["a"])}' for c in add_flashcards]
+        elif add_flashcards:
+            if lines and lines[-1] != '':
+                lines.append('')
+            lines.append(fc_heading)
+            lines.extend(f'{_patch_line(c["q"])}::{_patch_line(c["a"])}' for c in add_flashcards)
+            lines.append('')
     new_body = '\n'.join(lines)
     head = raw[:len(raw) - len(body.encode('utf-8'))]
     out = head + new_body.encode('utf-8')

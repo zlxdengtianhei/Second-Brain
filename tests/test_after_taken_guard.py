@@ -49,29 +49,11 @@ def ingest_flow(tmp_path, monkeypatch):
                                                 reviewer=FakeExecutor('claude-test', responder=review))
 
 
-def ingest_split_flow(tmp_path, monkeypatch):
-    """Three chunks whose cards meet in the merge check, and a card split off an existing one (a split slot)."""
-    from types import SimpleNamespace
-
-    from secondbrain.pipelines import split
-    from tests.ingest_helpers import SOURCE_NAME, build_ingest_vault, with_diagrams
-    from tests.test_ingest import settings
-    from tests.test_invariants import SOURCE, two_chunk_producer
-    from tests.test_patch_set import SPLIT_CARD, reviewer, run, sb_existing
-    from tests.test_split_repair import BOLD, PLAIN
-    root = build_ingest_vault(tmp_path / 'vault')
-    settings(chunk_chars=1000)
-    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE.replace(PLAIN, BOLD), encoding='utf-8')
-    job_id = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)['job_id']
-    sb_existing(root, 11)
-
-    def produce(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            return {'card': copy.deepcopy(SPLIT_CARD)}
-        plain = {**task.packet, 'chunk': {**task.packet['chunk'], 'text': task.packet['chunk']['text'].replace(
-            BOLD, PLAIN)}}
-        return two_chunk_producer(SimpleNamespace(packet=plain))
-    return root, job_id, lambda: run(root, job_id, reviewer(), with_diagrams(produce))
+def ingest_patch_flow(tmp_path, monkeypatch):
+    """Three chunks whose cards meet in the merge check and patch an existing card."""
+    from tests import test_patch_set as tp
+    root, job_id, _ = tp.job(tmp_path, n_props=11)
+    return root, job_id, lambda: tp.run(root, job_id, tp.reviewer(), tp.producer())
 
 
 def export_flow(tmp_path, monkeypatch):
@@ -116,21 +98,12 @@ def ingest_merge_rounds_flow(tmp_path, monkeypatch):
     return root, job_id, lambda: tp.run(root, job_id, review)
 
 
-def ingest_split_rounds_flow(tmp_path, monkeypatch):
-    """A split card whose review asks for it again (a split repair round)."""
-    from tests import test_patch_set as tp
-    old_rules(tmp_path, monkeypatch)
-    root, job_id, _ = tp.job(tmp_path, n_props=11)
-    review = tp.reviewer(split_review=lambda p: {'decision': 'revise', 'restates': True, 'reason': 'P2 again'})
-    return root, job_id, lambda: tp.run(root, job_id, review, tp.producer())
-
-
 def ingest_packets_flow(tmp_path, monkeypatch):
     """The packets a host asks for (`sb job packet`), each step answered at once, then the advance that writes."""
-    root, job_id, _ = ingest_split_flow(tmp_path, monkeypatch)
-    from tests.test_patch_set import reviewer
+    root, job_id, _ = ingest_patch_flow(tmp_path, monkeypatch)
+    from tests.test_patch_set import producer, reviewer
     from secondbrain.executors import FakeExecutor as Fake
-    return root, job_id, lambda: _by_packets(root, job_id, Fake('gpt-test', responder=_split_producer()),
+    return root, job_id, lambda: _by_packets(root, job_id, Fake('gpt-test', responder=producer()),
                                              Fake('claude-test', responder=reviewer()))
 
 
@@ -162,24 +135,6 @@ def _by_packets(root, job_id, produce, review):
         if idle == 2:
             break
     return ingest.advance(root, job_id, producer=produce, reviewer=review)
-
-
-def _split_producer():
-    from types import SimpleNamespace
-
-    from secondbrain.pipelines import split
-    from tests.ingest_helpers import with_diagrams
-    from tests.test_invariants import two_chunk_producer
-    from tests.test_patch_set import SPLIT_CARD
-    from tests.test_split_repair import BOLD, PLAIN
-
-    def produce(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            return {'card': copy.deepcopy(SPLIT_CARD)}
-        plain = {**task.packet, 'chunk': {**task.packet['chunk'], 'text': task.packet['chunk']['text'].replace(
-            BOLD, PLAIN)}}
-        return two_chunk_producer(SimpleNamespace(packet=plain))
-    return with_diagrams(produce)
 
 
 def interrupted(monkeypatch):
@@ -257,9 +212,9 @@ FLOWS = {'ingest': ingest_flow, 'export': export_flow, **{k: maintenance_flow(k)
 #: More flows of a kind, for the marks one flow does not reach: a merge check and a split card, merge-check rounds,
 #: a split repair round, the packets a host asks for, a write resumed, a classification repair child, a repair round
 #: of a maintenance producer, the check of a review's minor notes.
-MORE = {'ingest-split': ingest_split_flow, 'ingest-merge-rounds': ingest_merge_rounds_flow,
+MORE = {'ingest-patch': ingest_patch_flow, 'ingest-merge-rounds': ingest_merge_rounds_flow,
         'ingest-note-check': ingest_note_check_flow,
-        'ingest-split-rounds': ingest_split_rounds_flow, 'ingest-packets': ingest_packets_flow,
+        'ingest-packets': ingest_packets_flow,
         'ingest-diagram-packets': ingest_diagram_packets_flow,
         'ingest-resume': ingest_resume_flow, 'curation-resume': curation_resume_flow,
         'classification-child': classification_child_flow, 'curation-revise': curation_revise_flow}
@@ -409,69 +364,6 @@ def test_a_review_set_aside_takes_its_decisions_with_it_and_the_review_asked_aga
     [void] = [e for e in entries if e['kind'] == 'void']
     assert void['run'] == broke[0] and void['entries'] == jobs.load_run(root, job_id, broke[0])['recorded']
     assert jobs.load_run(root, job_id, broke[0])['set_aside'] == 'outcome'
-
-
-def test_a_split_card_its_review_packet_cannot_read_is_set_aside_and_asked_again(tmp_path):
-    """The mark on the split card's review packet names that card: it is set aside and counted, and the card is
-    asked for again (without the mark, the split stage would park the whole job)."""
-    from types import SimpleNamespace
-
-    from secondbrain.pipelines import split
-    from tests.ingest_helpers import SOURCE_NAME, build_ingest_vault, with_diagrams
-    from tests.test_ingest import settings
-    from tests.test_invariants import SOURCE, two_chunk_producer
-    from tests.test_patch_set import SPLIT_CARD, reviewer, run, sb_existing
-    from tests.test_split_repair import BOLD, PLAIN
-    root = build_ingest_vault(tmp_path / 'vault')
-    settings(chunk_chars=1000)
-    (root / '00_Inbox' / SOURCE_NAME).write_text(SOURCE.replace(PLAIN, BOLD), encoding='utf-8')
-    job_id = ingest.prepare(root, root / '00_Inbox' / SOURCE_NAME)['job_id']
-    sb_existing(root, 11)
-    produced = []
-
-    def produce(task):
-        if split.is_slot(task.chunk.split('.')[0]):
-            produced.append(task.chunk)
-            return {'card': copy.deepcopy(SPLIT_CARD)}
-        plain = {**task.packet, 'chunk': {**task.packet['chunk'], 'text': task.packet['chunk']['text'].replace(
-            BOLD, PLAIN)}}
-        return two_chunk_producer(SimpleNamespace(packet=plain))
-    real, broke = ingest._program_view, []
-
-    def program_view(root_, state, slot, candidate):
-        if split.is_slot(slot.split('.')[0]) and not broke:
-            broke.append(slot)
-            raise KeyError('a value the review packet did not expect')
-        return real(root_, state, slot, candidate)
-    with pytest.MonkeyPatch.context() as m:
-        m.setattr(ingest, '_program_view', program_view)
-        run(root, job_id, reviewer(), with_diagrams(produce))
-    [row] = [r for r in jobs.load(root, job_id).get('program_errors') or [] if r.get('type') == 'KeyError']
-    assert (row['slot'], row['role'], row['stage']) == (broke[0], 'producer', 'review_packet')
-    assert jobs.load_run(root, job_id, row['run_id'])['set_aside'] == 'review_packet'
-    assert produced.count(broke[0]) == 2  # asked for again
-    assert not jobs.load(root, job_id).get('parked')
-
-
-def test_a_split_card_its_repair_packet_cannot_read_sets_aside_the_last_review_and_asks_it_again(
-        tmp_path, monkeypatch):
-    """The mark on a split card's repair packet names the last round's review (the packet shows its card and
-    findings): that review is set aside and asked again (without the mark, the split stage would park the job)."""
-    from secondbrain.pipelines import split
-    root, job_id, advance = ingest_split_rounds_flow(tmp_path, monkeypatch)
-    real, broke = jobs.as_given, []
-
-    def as_given(answer):
-        if isinstance(answer, dict) and 'card' in answer and not broke:  # a split card's answer, shown again
-            broke.append(1)
-            raise KeyError('a value the repair packet did not expect')
-        return real(answer)
-    monkeypatch.setattr(jobs, 'as_given', as_given)
-    advance()
-    [row] = [r for r in jobs.load(root, job_id).get('program_errors') or [] if r.get('type') == 'KeyError']
-    assert (row['role'], row['stage']) == ('reviewer', 'produce_packet') and split.is_slot(row['slot'].split('.')[0])
-    assert jobs.load_run(root, job_id, row['run_id'])['set_aside'] == 'produce_packet'
-    assert not jobs.load(root, job_id).get('parked')
 
 
 def marks_in_source() -> set:

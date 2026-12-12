@@ -23,8 +23,9 @@ def _clip(text: str, n: int) -> str:
 
 
 def domain_title(snapshot, domain: str) -> str:
-    """What a reader calls a domain: the title of its map."""
-    return ((snapshot.catalog.get('domains') or {}).get(domain) or {}).get('moc') or domain
+    """What a reader calls a domain: explicit title, else the title of its map, else the raw slug."""
+    from . import membership
+    return membership.domain_display_name(snapshot, domain)
 
 
 def bridged(snapshot, card) -> list[dict]:
@@ -73,20 +74,28 @@ def bridged(snapshot, card) -> list[dict]:
     return out
 
 
-def pointed(snapshot, card) -> list[str]:
+def _load_pointers(snapshot, pointer_rows=None) -> list[dict]:
+    if pointer_rows is not None:
+        return list(pointer_rows)
+    if getattr(snapshot, 'root', None) is None:
+        return []
+    return pointer_store.load(snapshot.root)
+
+
+def pointed(snapshot, card, pointer_rows=None) -> list[str]:
     """The domains whose pillar page points at ``card``: the same concept, with no description of its own there."""
-    rows = pointer_store.pointers(pointer_store.load(snapshot.root))
+    rows = pointer_store.pointers(_load_pointers(snapshot, pointer_rows))
     return list(dict.fromkeys(domain_title(snapshot, row['domain']) for row in rows if row.get('into') == card.id))
 
 
-def pointed_from(snapshot, domain: str, pillar: str) -> list[dict]:
+def pointed_from(snapshot, domain: str, pillar: str, pointer_rows=None) -> list[dict]:
     """The concepts a pillar page holds only as a pointer: the canonical card of each, which stands in another domain.
 
     Each row says that card (``target``, ``title``, ``essence``) and the domain it stands in (``domain``,
     ``domain_title``). A pointer whose canonical card is gone is left out (the pillar page says so itself).
     """
     out = []
-    for row in pointer_store.pointers(pointer_store.load(snapshot.root), domain=domain, pillar=pillar):
+    for row in pointer_store.pointers(_load_pointers(snapshot, pointer_rows), domain=domain, pillar=pillar):
         other = snapshot.cards.get(row.get('into'))
         if other is None or other.domain == domain:
             continue

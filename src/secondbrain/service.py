@@ -8,7 +8,6 @@ from pathlib import Path
 
 from . import classification, jobs
 from .catalog import validate_catalog
-from .moc import MAX_TOPIC
 from .store import Change, apply_changes, digest, read_bytes
 from .vault import card_packet, read_snapshot
 
@@ -55,33 +54,32 @@ class Service:
             else:  # what `sb refresh` reports about the maps (counts only; it lists each one)
                 map_issues = Counter(i['code'] for i in build_mocs(s).issues)
         from .pipelines.ingest import open_conflicts
-        from .topics import PILLAR_REVIEW_AT, hints
+        from .pagelines import GROUP_ITEMS, HEADINGS, UNGROUPED_ITEMS, hints
         from . import bridges
         conflicts = open_conflicts(self.root, s)
         waiting = self.needs_review()
         owner = Counter(i['owner_reason'] for i in self.owner_items(scanned=items, conflicts=conflicts))
-        topic_hints = hints(s)
         from . import pointers as pointer_store
-        cross = bridges.report(s.cards, pointer_store.load(self.root))
+        ptr_rows = pointer_store.load(self.root)
+        page_hints = hints(s, ptr_rows)
+        cross = bridges.report(s.cards, ptr_rows)
         # whether a bridge can be strong at all: a catalog without the strong type writes every bridge weak
         cross['strong_type'] = bool(bridges.declared(s.catalog or {})['strong'])
-        from .advise import lookup
-        for h in topic_hints['oversize']:  # a pillar past the line: the kept advice, or how to ask for it
-            if h.get('level') == 'pillar':
-                h.update(lookup(self.root, s, h['domain'], h['pillar']))
+        from .regroup import lookup as regroup_lookup
+        for h in page_hints['over_line']:  # a page past a line: the regroup result, or the sb regroup command
+            h.update(regroup_lookup(self.root, s, h, ptr_rows))
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
-                'topics': {'oversize': topic_hints['oversize'], 'empty': len(topic_hints['empty']),
-                           'outside_taxonomy': topic_hints['outside_taxonomy']},
-                **({'topics_hint': f'topics past one map page ({MAX_TOPIC} cards): sb curate --domain <domain> '
-                                   'gets proposals for how to split them'}
-                   if any(h.get('level') != 'pillar' for h in topic_hints['oversize']) else {}),
-                **({'pillars_hint': f'pillars without topics of their own at {PILLAR_REVIEW_AT} cards or more: '
-                                    'look again whether to split them; each has a proposal by its relations '
-                                    '(the line is a reference, 40 cards stay together); sb advise asks a model '
-                                    'whether to split into pillars, into a new domain, or not'}
-                   if any(h.get('level') == 'pillar' for h in topic_hints['oversize']) else {}),
+                'pages': {'over_line': page_hints['over_line'], 'retire': page_hints['retire']},
+                **({'pages_hint': f'map pages past a line (unheaded page > {UNGROUPED_ITEMS} items, > {HEADINGS} '
+                                  f'headings, or a heading over > {GROUP_ITEMS} items): `sb regroup --apply` sections '
+                                  'the page first, and splits a pillar or carves a new domain only when sections '
+                                  'cannot hold it and the new names pass the smell check; or it records keep with '
+                                  'when to look again'}
+                   if page_hints['over_line'] else {}),
+                **({'retire_hint': 'empty sections, pillar groups or pillars: `sb regroup --retire --apply` '
+                                   'removes them'} if page_hints['retire'] else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
                 **({'map_issues_hint': 'sb refresh lists each one'} if map_issues else {}),
@@ -102,9 +100,6 @@ class Service:
                                                 'alike ones: `sb bridges --upgrade --apply` adds same_concept_as '
                                                 '(`sb bridges --undo --apply` takes it back)'}
                    if not cross['strong_type'] and len((s.catalog or {}).get('domains') or {}) > 1 else {}),
-                **({'cross_domain_waiting_hint': 'the canonical card of these bridges changed: `sb review queue` '
-                                                 'lists the narrow cards to be looked at again (cross_domain.waiting)'}
-                   if cross['waiting'] else {}),
                 'needs_review': len(waiting),
                 **({'needs_review_hint': 'these cards stay out of the review queue until their status is confirmed; '
                                          'sb status --needs-review lists them'} if waiting else {}),

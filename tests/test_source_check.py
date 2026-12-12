@@ -455,7 +455,6 @@ def test_a_retry_card_that_extends_a_written_card_goes_into_it_through_the_merge
         [group] = packet['patch_set']
         by, *rest = group['from'][0]['propositions']
         return {**keep_all(packet), 'patches': [{'target': group['target'], 'propositions': rest,
-                                                 'flashcards': group['from'][0]['flashcards'],
                                                  'replace': [{'proposition': 'P1', 'by': by}]}]}
     root, ids, done, _, checks = retry_reviewed(tmp_path, extends_order, check=replace_first)
     [check] = checks
@@ -549,7 +548,6 @@ def links(slug, *rows):
     (None, {'T1': {'id': 'T1', 'overlap': 'same', 'with': 'T2', 'reason': 'r'},
             'T2': {'id': 'T2', 'overlap': 'same', 'with': 'T1', 'reason': 'r'}}, 'name the topic that stays'),
     (same('a', 'b', carry={'propositions': ['a one, reworded']}), None, 'copied exactly'),
-    (same('a', 'b', carry={'flashcards': [{'q': 'a q1?', 'a': 'another answer'}]}), None, 'copied exactly'),
     (same('a', 'b', carry={'replace': [{'proposition': 'P3', 'by': 'a one'}]}), None, 'P1–P2'),
     (same('a', 'b', carry={'replace': [{'proposition': 'P1', 'by': 'a one, reworded'}]}), None, 'copied exactly'),
     (same('a', 'b', carry={'replace': [{'proposition': 'P1', 'by': 'a one'}], 'propositions': ['a one']}), None,
@@ -569,7 +567,7 @@ def test_the_answer_must_settle_every_card_without_chains(cards, topics, message
         source_check.validate_answer(FROZEN, answer(cards, topics), closed=closed)
 
 
-def test_a_card_merged_into_may_hold_twice_the_flashcards_of_a_new_card():
+def test_a_card_merged_into_may_hold_arbitrarily_many_flashcards():
     big = {**frozen_card('b'), 'flashcards': [{'q': f'b q{i}?', 'a': f'b a{i}'} for i in range(1, 7)]}
     frozen = {**FROZEN, 'cards': [FROZEN['cards'][0], big, FROZEN['cards'][2]]}
     said = {'already': [{'text': t, 'as': 'P1'} for t in frozen_card('a')['propositions']]}  # b says them
@@ -578,10 +576,10 @@ def test_a_card_merged_into_may_hold_twice_the_flashcards_of_a_new_card():
     nine = answer({**same('a', 'b', carry=two), **same(
         'c', 'b', carry={'flashcards': frozen_card('c')['flashcards'],
                          'already': [{'text': t, 'as': 'P1'} for t in frozen_card('c')['propositions']]})})
-    assert source_check.validate_answer(frozen, nine)  # 10: not sent back; the program splits it (D-15)
+    assert source_check.validate_answer(frozen, nine)  # 10: no hard flashcard cap during merge
     settled = [{'chunk': 'c01', 'accepted': {c['slug']: c for c in frozen['cards']}, 'topics': {}}]
     kept, report, _ = applied(settled, frozen, nine)
-    assert report['too_large'] == {'c': 'b'} and len(kept['b']['flashcards']) == 8 and 'c' not in kept
+    assert report['too_large'] == {} and len(kept['b']['flashcards']) == 10 and 'c' not in kept
 
 
 def test_every_card_needs_a_decision_and_an_isolated_one_a_link_or_a_reason():
@@ -676,7 +674,7 @@ def test_a_carried_question_the_kept_card_already_asks_word_for_word_is_skipped(
     assert kept['_carried'] == [{'locator': 'b quote', 'propositions': [], 'flashcards': [2]}]
 
 
-def test_a_carried_question_with_a_different_answer_goes_back_and_is_not_dropped():
+def test_a_carried_question_with_a_different_answer_is_appended_without_refusal():
     def card(slug, answer):
         return {'slug': slug, 'title': slug, 'domain': 'd', 'pillar': 'p', 'topic': 't', 'essence': 'e',
                 'propositions': [f'{slug} one'], 'flashcards': [{'q': 'What does x hold?', 'a': answer}],
@@ -687,13 +685,8 @@ def test_a_carried_question_with_a_different_answer_goes_back_and_is_not_dropped
     carried = settled[1]['accepted']['b']['flashcards']
     reply = {'cards': [{'slug': 'a', 'overlap': 'distinct', 'alone': 'a fact of its own'},
                        {'slug': 'b', 'overlap': 'extends', 'with': ['a'], 'reason': 'r',
-                        'carry': {'flashcards': carried, 'already': [{'text': 'b one', 'as': 'P1'}]}}],
+                        'carry': {'already': [{'text': 'b one', 'as': 'P1'}]}}],
              'new_topics': []}
-    with pytest.raises(ValueError, match='answers differ') as refused:
-        source_check.validate_answer(frozen, reply)
-    assert 'What does x hold?' in str(refused.value) and 'one, with the units and an example' in str(refused.value)
-    reply['cards'][1]['carry']['differs'] = [
-        {'text': 'What does x hold?', 'from': 'Q1', 'reason': 'the fuller answer retains separate units and an example'}]
     assert source_check.validate_answer(frozen, reply) is reply
     kept, report, _ = applied(settled, frozen, reply)
     assert kept['a']['flashcards'] == [settled[0]['accepted']['a']['flashcards'][0], carried[0]]

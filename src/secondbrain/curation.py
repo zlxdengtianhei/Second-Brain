@@ -26,6 +26,8 @@ Only Python standard library + PyYAML.  All vault writes go through store.
 """
 from __future__ import annotations
 
+import copy
+
 import yaml
 from dataclasses import replace
 from pathlib import Path
@@ -196,6 +198,23 @@ def _normalise_taxonomy(tx, domain, moc_title):
             raise CurationAnswerError(f"{domain}: pillar {name!r} repeats a topic name")
 
 
+#: Pillar keys `sb regroup` owns (the pillar's group on the map page, its sections on its own page): curation
+#: neither designs nor copies them; the program carries them over by pillar name.
+CARRIED_PILLAR_KEYS = ("group", "sections")
+
+
+def _carry_pillar_keys(current, proposed):
+    """Copy :data:`CARRIED_PILLAR_KEYS` of each current pillar onto the proposed pillar of the same name, when the
+    proposal leaves them out (a model is not asked to copy back thousands of card ids)."""
+    old = {p.get("name"): p for p in current.get("pillars") or [] if isinstance(p, dict)}
+    for p in proposed.get("pillars") or []:
+        if not isinstance(p, dict) or p.get("name") not in old:
+            continue
+        for key in CARRIED_PILLAR_KEYS:
+            if key in old[p["name"]] and key not in p:
+                p[key] = copy.deepcopy(old[p["name"]][key])
+
+
 def _deep_keys_equal_preserved(current, proposed, domain):
     """Unknown (non-owned) top-level keys must survive and be value-identical."""
     owned = set(OWNED_KEYS)
@@ -286,6 +305,7 @@ def validate(packet: dict, proposal: dict) -> list[dict]:
         for k in current_tax:
             if k not in OWNED_KEYS and k not in tx:
                 tx[k] = current_tax[k]
+        _carry_pillar_keys(current_tax, tx)
         _deep_keys_equal_preserved(current_tax, tx, domain)
         by_moc.setdefault(moc, []).append(row["taxonomy"])
     # Shared MOC: every domain in the same MOC must carry the identical taxonomy.
@@ -449,8 +469,9 @@ def apply(root: Path, job_id: str) -> dict:
 
     _occupied_removed(snapshot, packet, rows)
 
+    from . import placement
     moc_taxonomies = {}
-    changes, written = _taxonomy_changes(root, snapshot, packet, rows, moc_taxonomies)
+    _, written = _taxonomy_changes(root, snapshot, packet, rows, moc_taxonomies)
     preserved = {}
     reserialized = []
     for moc in written:
@@ -459,20 +480,28 @@ def apply(root: Path, job_id: str) -> dict:
             reserialized.append(moc)
             preserved[moc] = sorted(k for k in current if k not in OWNED_KEYS)
 
-    # Rebuild the MOC from a snapshot whose taxonomies carry the curated dicts.
-    projected_snapshot = replace(
-        snapshot, taxonomies={**snapshot.taxonomies, **moc_taxonomies})
-    projection = build_mocs(projected_snapshot, affected_domains=set(packet["domains"]))
-    changes.extend(_projection_changes(root, projection))
-
-    if not changes:
-        return jobs.update(root, job_id, status="applied", pending=[],
-                           updated_taxonomies=written, projection_metrics=projection.metrics)
-
-    return jobs.finish_transaction(root, job_id,
-        {"status": "applied", "pending": [], "updated_taxonomies": written,
-         "reserialized_files": reserialized, "preserved_unknown_keys": preserved,
-         "projection_metrics": projection.metrics}, changes, checks=snapshot_checks(snapshot, changes))
+    pplan = placement.plan(
+        snapshot,
+        taxonomy_overrides=moc_taxonomies,
+        reason=f'curation job {job_id}',
+        evidence=(job_id,),
+        rebuild_entries=False,
+        review_page_mode='none',
+        rebuild_all_mocs=False,
+        affected_domains=tuple(sorted(packet["domains"])),
+    )
+    res = placement.apply(
+        root,
+        pplan,
+        job_id=job_id,
+        snapshot=snapshot,
+        record_log=False,
+        finish_job_update={
+            "status": "applied", "pending": [], "updated_taxonomies": written,
+            "reserialized_files": reserialized, "preserved_unknown_keys": preserved,
+        },
+    )
+    return res.job_state
 
 
 def rows_by_id(reject: dict, rows: list[dict]) -> dict:

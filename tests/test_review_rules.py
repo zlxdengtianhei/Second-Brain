@@ -76,8 +76,8 @@ def test_the_number_of_repair_rounds_is_the_setting(tmp_path, rounds):
 
 
 def test_an_answer_that_fails_the_checks_in_a_repair_round_is_asked_again_without_spending_a_round(tmp_path):
-    one = repair_candidate()['cards'][0]  # one review question: an error the program does not repair
-    bad = {**repair_candidate(), 'cards': [{**one, 'flashcards': one['flashcards'][:1]}]}
+    one = repair_candidate()['cards'][0]  # an ungrounded quote: an error the program does not repair
+    bad = {**repair_candidate(), 'cards': [{**one, 'source_quotes': ['this sentence is not in the source']}]}
     root, job_id, done, seen = run(tmp_path, [first_candidate(), bad, bad, repair_candidate()],
                                    [first_review(), repair_review()], max_repair_rounds=1)
     assert done['status'] == 'applied', done.get('pending')
@@ -167,8 +167,6 @@ def test_a_review_card_dropped_by_the_reviewer_is_not_written(tmp_path):
     ([{'op': 'add_relation', 'target': 'marker-dimming'}], 'amend[0] (add_relation) needs type'),
     ([{'op': 'refile', 'pillar': PILLAR}], 'amend[0] (refile) needs topic'),
     ([{'op': 'rewrite', 'text': 'x'}], 'amend[0].op must be one of'),
-    ([{'op': 'drop_flashcard', 'q': CARDS[COST]['flashcards'][0]['q']},
-      {'op': 'drop_flashcard', 'q': CARDS[COST]['flashcards'][1]['q']}], 'fewer than 2 review cards'),
 ])
 def test_a_fix_that_is_not_legal_sends_the_card_back_as_a_revise(tmp_path, fixes, problem):
     fixed = {**CARDS[COST], 'topic': TOPIC, 'relations': [], 'reason': 'PRODUCER-REASON-9 fixed'}

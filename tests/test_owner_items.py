@@ -1,4 +1,4 @@
-"""What waits for the owner, one list; topic sizes and split proposals; names that say the same words."""
+"""What waits for the owner, one list; map pages past their lines and split proposals; names that say the same words."""
 from __future__ import annotations
 
 import copy
@@ -8,10 +8,10 @@ from dataclasses import replace
 
 import pytest
 
-from secondbrain import cli, config, curation, topics
+from secondbrain import cli, config, curation, pagelines, topics
 from secondbrain import layout as layouts
 from secondbrain.executors import FakeExecutor
-from secondbrain.moc import MAX_TOPIC
+from secondbrain.pagelines import GROUP_ITEMS
 from secondbrain.pipelines import ingest
 from secondbrain.service import OWNER_REASONS, Service
 from secondbrain.vault import read_snapshot
@@ -99,27 +99,28 @@ def taxonomy_with(root, topics_):
     (root / '20_MOCs' / '_pillars' / f'{MOC}.yaml').write_text(json.dumps(tax, ensure_ascii=False), encoding='utf-8')
 
 
-def test_status_lists_topics_past_one_map_page_empty_topics_and_cards_outside_the_taxonomy(tmp_path):
+def test_status_lists_pages_past_a_line_and_what_could_retire(tmp_path):
     root = build_vault(tmp_path / 'vault')
     taxonomy_with(root, [TOPIC, 'Unused'])
-    for i in range(MAX_TOPIC):  # with the existing card: 26 in the topic
+    for i in range(GROUP_ITEMS):  # with the existing card: 41 under one heading
         card_file(root, f'demo_c{i:02d}', f'Card {i:02d}')
     card_file(root, 'demo_lost', 'Lost card', topic='Not curated')
-    hints = topics.hints(read_snapshot(root))
-    assert hints['oversize'] == [{'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC, 'cards': MAX_TOPIC + 1,
-                                  'limit': MAX_TOPIC, 'command': f'sb curate --domain {DOMAIN}'}]
-    assert {'domain': DOMAIN, 'pillar': PILLAR, 'topic': 'Unused'} in hints['empty']
-    assert {'domain': DOMAIN, 'pillar': PILLAR, 'topic': TOPIC} not in hints['empty']
-    assert hints['outside_taxonomy'] == 1
+    hints = pagelines.hints(read_snapshot(root))
+    [row] = hints['over_line']
+    assert (row['kind'], row['pillar'], row['items'], row['headings']) == ('pillar', PILLAR, GROUP_ITEMS + 1, 1)
+    assert row['lines'] == [{'line': 'group_items', 'group': TOPIC, 'value': GROUP_ITEMS + 1, 'limit': GROUP_ITEMS}]
+    assert row['sections_can_fit'] and row['command'] == f'sb regroup --domain {DOMAIN} --pillar {PILLAR}'
+    assert {'moc': MOC, 'kind': 'topic', 'pillar': PILLAR, 'name': 'Unused'} in hints['retire']
     status = Service(root).status()
-    assert status['topics']['oversize'][0]['cards'] == MAX_TOPIC + 1 and 'sb curate' in status['topics_hint']
+    assert status['pages']['over_line'][0]['items'] == GROUP_ITEMS + 1 and 'sb regroup' in status['pages_hint']
+    assert status['map_issues'].get('invalid_classification') == 1  # the card under a topic not curated
 
 
-def test_a_topic_of_exactly_one_page_is_not_past_it(tmp_path):
+def test_a_heading_of_exactly_the_line_is_not_past_it(tmp_path):
     root = build_vault(tmp_path / 'vault')
-    for i in range(MAX_TOPIC - 1):
+    for i in range(GROUP_ITEMS - 1):
         card_file(root, f'demo_c{i:02d}', f'Card {i:02d}')
-    assert topics.hints(read_snapshot(root))['oversize'] == []
+    assert pagelines.hints(read_snapshot(root))['over_line'] == []
 
 
 # --- split proposals (D-08) -----------------------------------------------------------------------------------------
@@ -153,19 +154,19 @@ def test_a_large_topic_splits_by_its_relations_small_groups_join_their_nearest_o
 
 def test_a_group_still_past_one_page_says_it_needs_a_second_round(tmp_path):
     root = build_vault(tmp_path / 'vault')
-    topic_of(root, [clique('a', 27), clique('b', 6)])
+    topic_of(root, [clique('a', GROUP_ITEMS + 1), clique('b', 6)])
     proposal = topics.split_proposal(read_snapshot(root), DOMAIN, PILLAR, TOPIC)
-    assert [(g['size'], g['needs_second_round']) for g in proposal['groups']] == [(27, True), (6, False)]
+    assert [(g['size'], g['needs_second_round']) for g in proposal['groups']] == [(GROUP_ITEMS + 1, True), (6, False)]
 
 
 def test_curation_gets_the_proposals_of_its_large_topics_only(tmp_path):
     root = build_vault(tmp_path / 'vault')
-    topic_of(root, [clique('a', 14), clique('b', 13)])
+    topic_of(root, [clique('a', 21), clique('b', 20)])  # with the existing card: 42 under one heading
     job = curation.prepare(root, [DOMAIN], job_id='curate-test')
     from secondbrain import jobs
     packet = jobs.read_input(root, job['job_id'])
     [proposal] = packet['split_proposals']
-    assert proposal['topic'] == TOPIC and [g['size'] for g in proposal['groups']] == [14, 13]
+    assert proposal['group'] == TOPIC and [g['size'] for g in proposal['groups']] == [21, 20]
     small = build_vault(tmp_path / 'small')
     job = curation.prepare(small, [DOMAIN], job_id='curate-small')
     assert 'split_proposals' not in jobs.read_input(small, job['job_id'])

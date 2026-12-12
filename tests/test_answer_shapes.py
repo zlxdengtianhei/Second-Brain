@@ -13,7 +13,7 @@ import copy
 import pytest
 
 from secondbrain import jobs, schemas
-from secondbrain.pipelines import ingest, source_check, split
+from secondbrain.pipelines import ingest, source_check
 from tests.helpers import EXISTING
 from tests.ingest_helpers import SOURCE_NAME, build_ingest_vault, first_candidate, first_review, keep_all
 from tests.test_invariants import ARRIVAL
@@ -101,8 +101,8 @@ def chunk_roles(tmp_path):
             'reviewer': (review, schemas.REVIEW_CARDS, gate('reviewer', good))}
 
 
-def merge_and_split_roles(tmp_path):
-    root, job_id, _ = job(tmp_path, n_props=11)  # a patch past 12 propositions: a split slot too
+def merge_roles(tmp_path):
+    root, job_id, _ = job(tmp_path, n_props=11)
     checks = []
     done = run(root, job_id, reviewer(checks), producer())
     assert done['status'] == 'applied', done.get('pending')
@@ -111,25 +111,17 @@ def merge_and_split_roles(tmp_path):
     merge = keep_all(frozen, **{'filler-note': {'links': [{'target': 'lit-marker-cost', 'type': 'similar_to',
                                                            'note': 'both on order'}]},
                                 'arrival-order': {'overlap': 'extends', 'with': 'lit-marker-cost', 'reason': 'r',
-                                                  'carry': {'propositions': list(ARRIVAL['propositions']),
-                                                            'flashcards': list(ARRIVAL['flashcards'])}}})
-    card = {'card': {**SPLIT_CARD, 'slug': 'lantern-skip-ahead-b', 'title': 'Skipping ahead, once more'}}
-    verdict = {'decision': 'accept', 'restates': False, 'reason': 'faithful',
-               'notes': [{'category': 'minor', 'text': 'the title could be shorter'}],
-               'matches': [{'proposition': f'P{i}', 'existing': None}
-                           for i in range(1, len(card['card']['propositions']) + 1)]}
+                                                  'carry': {'propositions': list(ARRIVAL['propositions'])}}})
 
     def gate(role, chunk, candidate=None):
         return lambda payload: ingest.validate_submission(packet, payload, role=role, candidate=candidate, root=root,
                                                           chunk=chunk, state=state)
-    return {'frozen': frozen, 'merge check': (merge, source_check.SCHEMA, gate('reviewer', 'xc01', frozen)),
-            'split producer': (card, split.CARD_SCHEMA, gate('producer', 'sp01')),
-            'split reviewer': (verdict, split.REVIEW_SCHEMA, gate('reviewer', 'sp01', card))}
+    return {'frozen': frozen, 'merge check': (merge, source_check.SCHEMA, gate('reviewer', 'xc01', frozen))}
 
 
-@pytest.mark.parametrize('role', ['producer', 'reviewer', 'merge check', 'split producer', 'split reviewer'])
+@pytest.mark.parametrize('role', ['producer', 'reviewer', 'merge check'])
 def test_every_field_in_the_wrong_type_is_refused_by_name_never_a_crash(tmp_path, role):
-    roles = chunk_roles(tmp_path) if role in {'producer', 'reviewer'} else merge_and_split_roles(tmp_path)
+    roles = chunk_roles(tmp_path) if role in {'producer', 'reviewer'} else merge_roles(tmp_path)
     answer, schema, validate = roles[role]
     count, cases, problems = fuzz(answer, schema, validate)
     assert count >= 3 and cases >= 3 * count
@@ -138,7 +130,7 @@ def test_every_field_in_the_wrong_type_is_refused_by_name_never_a_crash(tmp_path
 
 def test_h6_a_merge_check_link_given_as_a_string_is_refused_not_a_crash(tmp_path):
     """The H6 answer: `links: ["arrival-order"]`. Refused at the gate, and by the merge check's own validator."""
-    roles = merge_and_split_roles(tmp_path)
+    roles = merge_roles(tmp_path)
     answer, _, validate = roles['merge check']
     row = next(r for r in answer['cards'] if r['slug'] == 'filler-note')
     for value in (['arrival-order'], [5], [None], 'arrival-order'):
@@ -163,25 +155,10 @@ def test_a_slip_inside_a_validator_that_the_type_check_lets_through_is_a_refusal
 
 
 def test_every_field_of_a_judgement_again_in_the_wrong_type_is_refused_by_name():
-    """Third verdict, not blocking 4: the dispute re-judge answer was not in the fuzz."""
-    frozen = {'card': {'slug': 'lantern-queue'}}
-    answer = {'slug': 'lantern-queue', 'overlap': 'extends', 'with': ['card_exist'], 'reason': 'it adds markers'}
+    """Batch dispute re-judge answer fields in the wrong type are refused by name."""
+    frozen = {'items': [{'card': {'slug': 'lantern-queue'}}]}
+    answer = {'items': [{'slug': 'lantern-queue', 'overlap': 'extends', 'with': ['card_exist'],
+                         'reason': 'it adds markers'}]}
     count, cases, problems = fuzz(answer, ingest.REJUDGE_SCHEMA,
                                   lambda p: ingest._validate_rejudge(frozen, p, {'card_exist'}))
-    assert count == 6 and cases >= 18 and problems == []  # the answer, its four fields, one item of with
-
-
-def test_every_field_of_a_review_card_swap_in_the_wrong_type_is_refused_by_name(tmp_path):
-    """The swap of a review card (``flashcard_replace``, in a carry and in a patch) is in the fuzz too."""
-    roles = merge_and_split_roles(tmp_path)
-    answer, schema, validate = roles['merge check']
-    answer = copy.deepcopy(answer)
-    row = next(r for r in answer['cards'] if r['slug'] == 'arrival-order')
-    row['carry']['flashcard_replace'] = [{'flashcard': 'Q1', 'q': 'How often does a writer light a marker?',
-                                          'a': 'Every eight items, whatever order the items arrived in.'}]
-    answer['patches'][0]['flashcard_replace'] = [{'flashcard': 'Q2', 'q': 'Which way does a reader take past old items?',
-                                                  'a': 'Old answer 2, or a jump ahead to the next lit marker.'}]
-    count, cases, problems = fuzz(answer, schema, validate)
-    swaps = [shown(p) for p, _ in fields(answer, schema) if 'flashcard_replace' in p]
-    assert len(swaps) == 10 and cases >= 3 * count  # each list, its row, and the row's flashcard, q and a: twice
-    assert problems == []
+    assert count >= 6 and cases >= 18 and problems == []

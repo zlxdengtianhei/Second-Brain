@@ -24,14 +24,14 @@ import pytest
 
 from secondbrain import overlap, review_notes, schemas, unit
 from secondbrain.export import pipeline as export
-from secondbrain.pipelines import source_check, split
+from secondbrain.pipelines import source_check
 from secondbrain.runner import prompt
 from tests.ingest_helpers import first_candidate, first_review, keep_all, repair_candidate, repair_review
 from tests.test_review_notes import accepted_with
 from tests.test_review_rules import run as run_rules
 
-CARD_PROMPTS = ('produce_cards.md', 'split_card.md', 'review_cards.md', 'review_split.md', 'source_check.md')
-CARD_REVIEWS = ('review_cards.md', 'review_split.md')
+CARD_PROMPTS = ('produce_cards.md', 'review_cards.md', 'source_check.md')
+CARD_REVIEWS = ('review_cards.md',)
 ARTICLE_REVIEWS = ('export_review.md', 'export_smooth_review.md')
 
 
@@ -70,7 +70,6 @@ def test_the_levels_of_a_repeat_are_defined_by_the_question():
 def test_the_question_comes_before_the_decision_in_each_card_review():
     row = schemas.REVIEW_CARDS['properties']['cards']['items']['properties']
     assert list(row).index('question') < list(row).index('decision')
-    assert list(split.REVIEW_SCHEMA['properties'])[0] == 'question'
     assert 'question' in source_check.SCHEMA['properties']['patches']['items']['properties']
     assert 'repeats' in row['notes']['items']['properties']['category']['enum']
     assert 'repeats' in row['blocking']['enum']
@@ -90,12 +89,6 @@ def test_an_accepted_card_with_a_repeats_note_goes_back_and_spends_a_repair_roun
     [finding] = seen['reviewer'][1].packet['previous_findings']['cards']
     assert finding['blocking'] == 'repeats' and finding['reason'] == f"the review noted a repeats problem: {TWICE['text']}"
     assert [t['category'] for t in done['notes_turned']] == ['repeats']
-
-
-def test_a_split_review_that_accepts_with_a_repeats_note_is_a_revise():
-    out = split.validate_review({'question': 'How does a reader skip ahead?', 'decision': 'accept',
-                                 'restates': False, 'reason': 'ok', 'notes': [TWICE]})
-    assert out['decision'] == 'revise' and out['blocking'] == 'repeats' and out['turned']['note'] == TWICE
 
 
 def test_an_article_reviewer_cannot_note_repeats():
@@ -196,13 +189,17 @@ def test_the_question_is_not_written_to_a_card(tmp_path):
                 for row in answer.get('cards') or []:
                     row['question'] = f'What does {row["slug"]} answer?'
             return answer
+        import re
         assert run(root, job_id, review)['status'] == 'applied'
-        return {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / '10_Knowledge').rglob('*.md')}
+        return {
+            p.relative_to(root).as_posix(): re.sub(rb'  merge_id: [^\n]+\n', b'', p.read_bytes())
+            for p in (root / '10_Knowledge').rglob('*.md')
+        }
     assert vault_after(tmp_path / 'a', True) == vault_after(tmp_path / 'b', False)
 
 
 # --- the producer reads what it is judged by; the texts agree with each other ------------------------------------------
-@pytest.mark.parametrize('name', ('produce_cards.md', 'split_card.md'))
+@pytest.mark.parametrize('name', ('produce_cards.md',))
 def test_a_producer_reads_the_rules_its_cards_are_judged_by(name):
     text = prompt(name)
     assert text.count(review_notes.producer_part()) == 1 and review_notes.PRODUCER_PLACEHOLDER not in text
