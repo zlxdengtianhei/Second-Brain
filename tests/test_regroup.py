@@ -241,6 +241,7 @@ def test_names_that_fail_the_smell_check_become_sections_or_keep(tmp_path, monke
     # 7 members cannot fit as sections of 3 and 4: keep, with the smell check recorded
     assert res['proposed'] == 'split_pillars' and res['decision'] == 'keep'
     assert res['smell']['score'] == 0.0 and not res['smell']['passed']
+    assert res['smell']['usage'] == {'input_tokens': 0, 'output_tokens': 0}  # the smell call's tokens are counted
     [row] = placement.load_log(root)
     assert row['keep_records'][0]['smell']['score'] == 0.0
     assert {p['name'] for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']} == {'大支柱', '评估'}
@@ -361,3 +362,73 @@ def test_a_section_answer_s_copying_slips_are_settled_and_listed(tmp_path, monke
         regroup.validate(pkt, {**split_plan(ids), 'pillars': [
             {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
             {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[2:]}]})
+
+
+def test_the_smell_check_samples_ten_cards_per_name_by_default():
+    """At 5 per name the same plan passed or failed by the draw (retest: 0.73-0.93 over 6 draws); 10 is the default."""
+    from secondbrain.config import RegroupConfig
+    assert RegroupConfig().smell_per_group == 10 and RegroupConfig().smell_pass == 0.8
+
+
+def test_an_empty_field_of_another_decision_is_dropped_not_refused(tmp_path, monkeypatch):
+    """Retest: GLM answered `section` with `"new_domain": {"slug": "", "moc": "", "question": "", "pillars": []}`
+    three times and the page was not regrouped; a field that says nothing is dropped, one that says something is
+    still refused."""
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=5, ptr_cards=0)
+    pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    ids = [m['id'] for m in pkt['members']]
+    answer = {'decision': 'section', 'argument': '按检索方法分成两节，先学向量索引。', 'sections': [
+        {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
+        {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[3:]}],
+        'pillars': [], 'groups': None, 'new_domain': {'slug': '', 'moc': '', 'question': '', 'pillars': []}}
+    out = regroup.validate(pkt, answer)
+    assert 'new_domain' not in out and 'pillars' not in out and 'groups' not in out
+    with pytest.raises(AnswerError, match='must not include new_domain'):
+        regroup.validate(pkt, {**answer, 'new_domain': {'slug': 'x', 'moc': '', 'question': '', 'pillars': []}})
+
+
+def test_an_existing_section_named_without_cards_is_kept_whole(tmp_path, monkeypatch):
+    """Retest: asked to repair, GLM kept an existing section by its name alone (no card_ids, no from_sections) and
+    the plan was refused twice; a section named like an existing one, with no cards, takes that section's cards."""
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=6, ptr_cards=0)
+    snap = read_snapshot(root)
+    pkt = regroup.packet_of(snap, 'rag', '大支柱')
+    ids = [m['id'] for m in pkt['members']]
+    pkt['sections'] = [{'name': '旧节', 'cards': ids[3:]}]
+    for m in pkt['members']:
+        m['section'] = '旧节' if m['id'] in ids[3:] else None
+    answer = {'decision': 'section', 'argument': '前三张单独成节，旧节原样保留。', 'sections': [
+        {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
+        {'name': '旧节', 'why': '原有分节。'}]}
+    out = regroup.validate(pkt, answer)
+    assert [s['card_ids'] for s in out['sections']] == [ids[:3], ids[3:]]
+    assert any('kept whole' in f for f in out['program_fixes'])
+
+
+def test_a_refusal_for_headings_says_the_unsectioned_cards_count(tmp_path, monkeypatch):
+    """Retest: GLM gave 15 sections and left a few cards out, three times; the refusal now says those cards make
+    one more heading."""
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
+    pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    ids = [m['id'] for m in pkt['members']]
+    answer = {'decision': 'section', 'argument': '两张一节，留一张不分节。', 'sections': [
+        {'name': '向量索引', 'why': '向量检索。', 'card_ids': ids[:3]},
+        {'name': '稀疏检索', 'why': '词法检索。', 'card_ids': ids[3:6]}]}
+    monkeypatch.setattr(pagelines, 'HEADINGS', 2)
+    with pytest.raises(AnswerError, match='in no section and are listed under one more heading'):
+        regroup.validate(pkt, answer)
+
+
+def test_a_section_with_no_cards_is_dropped(tmp_path, monkeypatch):
+    """Retest: GLM named four sections of the attention page without cards; the plan was refused three times. A
+    heading with no card is not shown, so it is dropped and listed."""
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=6, ptr_cards=0)
+    pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    ids = [m['id'] for m in pkt['members']]
+    answer = {'decision': 'section', 'argument': '两节，另一节暂时空着。', 'sections': [
+        {'name': '向量索引', 'why': '向量检索。', 'card_ids': ids[:3]},
+        {'name': '空节', 'why': '以后再放。', 'card_ids': []},
+        {'name': '稀疏检索', 'why': '词法检索。', 'card_ids': ids[3:]}]}
+    out = regroup.validate(pkt, answer)
+    assert [(s['name'], s['card_ids']) for s in out['sections']] == [('向量索引', ids[:3]), ('稀疏检索', ids[3:])]
+    assert any('空节' in f and 'dropped' in f for f in out['program_fixes'])

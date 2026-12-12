@@ -31,7 +31,7 @@ sb regroup --map --domain <domain> --executor api --apply                  # a m
 sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
-程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 × 0.8 = 480 项：真实的分节不会个个满；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 5 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
+程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 × 0.8 = 480 项：真实的分节不会个个满；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 10 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
 
 ### 手动挪卡：`sb repillar`
 

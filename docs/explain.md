@@ -51,7 +51,7 @@ Louvain hint groups. The model answers one decision:
 - `section`: headings on the page (a pillar's sections, a map's pillar groups), written to the taxonomy file only;
 - `split_pillars` or `new_domain`: only when sections cannot hold the page (more than 15 × 40 × 0.8 = 480 items: real sections are not all full); each current
   section follows its cards. Before either runs, the **name smell check**: another model family gets only the new
-  names and their one-line why and files a sample of the cards under them (5 per name, or all); below
+  names and their one-line why and files a sample of the cards under them (10 per name, or all); below
   `[regroup] smell_pass` (0.8) the groups become sections of the page instead, or `keep` when sections cannot hold
   them, with the reason recorded;
 - `keep`: with a reason and `revisit_when`.

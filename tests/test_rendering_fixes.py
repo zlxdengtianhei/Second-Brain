@@ -162,3 +162,46 @@ def test_pointers_minimal_contract(tmp_path):
     assert pointers.remove_by_merge_id(merged, 'm1') == []
     with pytest.raises(ValueError):
         pointers.merge([], [{'kind': 'bridge', 'narrow': 'a', 'into': 'b'}])
+
+
+def _all_pairs_reference(cards):
+    """The test as it read before prefix filtering: every pair of cards, compared directly."""
+    known = {cid: bridges._keys(card) for cid, card in cards.items()}
+    bridged = bridges._bridged(cards)
+    out = []
+    ids = sorted(cards)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if cards[a].domain == cards[b].domain or frozenset((a, b)) in bridged:
+                continue
+            shared = known[a] & known[b]
+            aliases = {k for k in shared if k.startswith('a:')}
+            words = {k for k in shared if k.startswith('w:')}
+            smaller = min(len({k for k in known[a] if k.startswith('w:')}),
+                          len({k for k in known[b] if k.startswith('w:')})) or 0
+            if not aliases and not (len(words) >= 2 and smaller and len(words) * 2 >= smaller):
+                continue
+            out.append({'a': a, 'b': b, 'domains': [cards[a].domain, cards[b].domain],
+                        'shared': sorted(k.split(':', 1)[1] for k in shared)})
+    out.sort(key=lambda p: (-len(p['shared']), p['a'], p['b']))
+    return out
+
+
+def test_candidate_pairs_by_prefix_filtering_match_the_all_pairs_test():
+    """Prefix filtering finds exactly the pairs the all-pairs comparison found (titles drawn from a small word
+    pool so that many pairs share words, aliases and bridges included)."""
+    import random
+    rng = random.Random(11)
+    pool = ['向量检索', '倒排索引', '注意力机制', '梯度下降', '近似最近邻', 'transformer', 'embedding', 'ranking',
+            '数据库', '知识图谱', 'agent', 'memory', '上下文工程', '分词器', 'loss']
+    cards = {}
+    for i in range(240):
+        title = ' '.join(rng.sample(pool, rng.randint(1, 5)))
+        aliases = [rng.choice(pool)] if rng.random() < 0.15 else []
+        cards[f'kc_{i:03d}'] = _fake_card(f'kc_{i:03d}', rng.choice(['rag', 'databases', 'llm']), title, aliases)
+    some = sorted(cards)[:6]
+    cards[some[0]].fm['relations'] = [{'type': 'similar_to', 'target': c} for c in sorted(cards)[1:200]]
+    want = _all_pairs_reference(cards)
+    assert len(want) > 200
+    assert bridges.candidate_pairs(cards, limit=10 ** 6) == want
+    assert bridges.candidate_pairs(cards) == want[:200]

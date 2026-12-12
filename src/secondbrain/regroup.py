@@ -331,12 +331,13 @@ def _members_of(packet: dict, entry: dict, problems: list, where: str) -> list:
     return out
 
 
-def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[list, list]:
+def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[list, list, list]:
     """The member ids of each section of a ``section`` answer, with the program settling what is only copying:
     a card named by ``card_ids`` leaves the whole section another entry takes with ``from_sections``; a card named
     twice stays in the first section that names it; an id that is not a member of the page is dropped. A section
     only changes how the page reads (no card file), so these are settled rather than refused, and listed
-    (``program_fixes``) for the review and the log. Returns ``([(name, ids)], fixes)``."""
+    (``program_fixes``) for the review and the log; a section left with no card is dropped. Returns
+    ``([(name, ids)], fixes, kept)``, ``kept`` the indexes of the sections given that remain."""
     members = packet.get('members') or []
     member_set = {m['id'] for m in members}
     known = {s['name'] for s in packet.get('sections') or ()}
@@ -356,10 +357,14 @@ def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[lis
             else:
                 explicit[cid] = i
     taken_sections: dict[str, int] = {}
-    out = []
+    out, kept = [], []
     for i, s in enumerate(sections):
         ids = [cid for cid in dict.fromkeys(s.get('card_ids') or []) if explicit.get(cid) == i]
-        for name in s.get('from_sections') or []:
+        names = list(s.get('from_sections') or [])
+        if not ids and not names and (s.get('name') or '').strip() in known:
+            names = [(s.get('name') or '').strip()]  # an existing section named with no cards: it stays as it is
+            fixes.append(f'sections[{i}] ({names[0]}) named with no cards: kept whole as the existing section')
+        for name in names:
             if name not in known:
                 problems.append(f'sections[{i}]: from_sections names {name!r}, which is not a section of this page')
                 continue
@@ -368,15 +373,16 @@ def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[lis
                 continue
             taken_sections[name] = i
             ids += [m['id'] for m in members if m.get('section') == name and m['id'] not in explicit]
-        if not ids:
-            problems.append(f'sections[{i}] ({(s.get("name") or "").strip()}): name its cards with card_ids '
-                            'and/or from_sections')
+        if not ids:  # a heading with no card is not shown: dropped, not refused (the cards are judged as placed)
+            fixes.append(f'sections[{i}] ({(s.get("name") or "").strip()}) has no cards: dropped')
+            continue
         out.append(((s.get('name') or '').strip(), ids))
+        kept.append(i)
     if twice:
         fixes.append(f'{len(twice)} card(s) named in two sections stay in the first: {sorted(set(twice))[:8]}')
     if unknown:
         fixes.append(f'{len(unknown)} id(s) not on this page dropped: {sorted(set(unknown))[:8]}')
-    return out, fixes
+    return out, fixes, kept
 
 
 def _check_name(name: str, where: str, problems: list, seen: set, taken=frozenset()) -> None:
@@ -425,6 +431,10 @@ def _lines_problem(page: pagelines.PageSpec, where: str) -> str | None:
         return None
     shown = '; '.join((f"{x['line']} {x['value']} > {x['limit']}" + (f" ({x['group']})" if x.get('group') else ''))
                       for x in lines[:4])
+    tail = next((g for g in page.groups if g.kind == 'tail'), None)
+    if tail is not None and page.headings > 1:  # the reader sees the cards left out under one more heading
+        shown += (f'; {len(tail.items)} card(s) are in no section and are listed under one more heading, which '
+                  f'counts: place every card, or use at most {pagelines.HEADINGS - 1} sections')
     return f'{where} would still be past its lines: {shown}'
 
 
@@ -435,6 +445,16 @@ def _capacity_problem(page: pagelines.PageSpec, where: str) -> str | None:
         return None
     return (f'{where} would list {page.items} items, more than sections can hold '
             f'({pagelines.grouped_capacity()}): split finer')
+
+
+def _blank(value) -> bool:
+    """True for a value that says nothing: None, empty text, an empty list, or an object of only such values
+    (``{"slug": "", "pillars": []}``)."""
+    if value is None or value == '' or value == []:
+        return True
+    if isinstance(value, dict):
+        return all(_blank(v) for v in value.values())
+    return False
 
 
 def validate(packet: dict, candidate: dict) -> dict:
@@ -454,7 +474,11 @@ def validate(packet: dict, candidate: dict) -> dict:
     for key in ('sections', 'groups', 'pillars', 'new_domain'):
         expected = {'section': ('groups',) if is_map else ('sections',), 'split_pillars': ('pillars',),
                     'new_domain': ('new_domain',), 'keep': ()}.get(decision, ())
-        if candidate.get(key) and key not in expected:
+        if key in expected or key not in candidate:
+            continue
+        if _blank(candidate[key]):  # an empty form of another decision's field (a schema echo): dropped
+            del candidate[key]
+        else:
             problems.append(f'{decision} must not include {key}')
     if decision in SMELL_DECISIONS and page.get('sections_can_fit'):
         problems.append(f'sections can hold this page ({page.get("items")} items <= '
@@ -490,9 +514,11 @@ def validate(packet: dict, candidate: dict) -> dict:
                 problems.append(f'sections[{i}] must be an object')
                 continue
             _check_name((s.get('name') or '').strip(), f'sections[{i}]', problems, seen)
-        resolved, fixes = _resolve_sections(packet, [s for s in sections if isinstance(s, dict)], problems)
-        if not problems:  # the answer as it will run: every section by its card ids
-            for s, (_name, ids) in zip([s for s in sections if isinstance(s, dict)], resolved):
+        given = [s for s in sections if isinstance(s, dict)]
+        resolved, fixes, kept = _resolve_sections(packet, given, problems)
+        if not problems:  # the answer as it will run: every section by its card ids, empty ones dropped
+            candidate['sections'] = [given[i] for i in kept]
+            for s, (_name, ids) in zip(candidate['sections'], resolved):
                 s['card_ids'] = ids
                 s.pop('from_sections', None)
             if fixes:
@@ -684,6 +710,7 @@ def smell_check(root: Path, job_id: str, packet: dict, candidate: dict, executor
            'names': [n['name'] for n in sample['packet']['names']],
            'wrong': [{'id': cid, 'expected': name, 'answered': answers.get(cid)}
                      for cid, name in sorted(key.items()) if answers.get(cid) != name],
+           **({'usage': result.usage} if isinstance(getattr(result, 'usage', None), dict) else {}),
            **({'candidate_sha256': candidate_sha256} if candidate_sha256 else {})}
     jobs.update(root, job_id, smell=out)
     return out

@@ -19,6 +19,8 @@ Choose the cheapest decision that brings the page within its lines:
      learner should read them. Members you leave out stay under a "not in a section yet" heading at the end.
    - Map page: `groups: [{name, why, pillars: [pillar names]}]`.
    - Every heading must fit: at most `lines.headings` headings, each with at most `lines.group_items` items.
+     Cards you leave out of every section are listed last under one more heading, which counts toward
+     `lines.headings` and `lines.group_items`: place every card, or leave room for that heading.
 2. `split_pillars` — sibling pillars in the same domain. Only when `page.sections_can_fit` is false (sections cannot
    hold the page). `pillars: [{name, why, card_ids?, from_sections?}]`; every member exactly once. Each current
    section follows its cards: cutting along whole sections (`from_sections`) keeps them intact. Each new pillar must

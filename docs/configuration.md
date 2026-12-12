@@ -208,7 +208,7 @@ Details: [export.md](export.md).
 | Key | Default | Meaning |
 |---|---|---|
 | `smell_pass` | 0.8 | Share of sampled cards another model family must file under the right new name, given only the names and their one-line why, before `sb regroup` splits a pillar or carves a new domain. Below it the groups stay headings on the page ([explain.md](explain.md#when-a-page-grows)). The check runs on the reviewer model. |
-| `smell_per_group` | 5 | Cards sampled per new name (all of them when a name has fewer). |
+| `smell_per_group` | 10 | Cards sampled per new name (all of them when a name has fewer). At 5 the same plan passed or failed by the draw. |
 
 ### `[taxonomy]` and `[git]`
 

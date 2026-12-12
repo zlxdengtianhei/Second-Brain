@@ -181,6 +181,31 @@ def _bridged(cards) -> set:
     return out
 
 
+def _pairs_sharing_enough(known: dict) -> set:
+    """The pairs ``(a, b)``, ``a < b``, that can pass the candidate test: they share an alias, or the card with fewer
+    title words shares at least ``t = max(2, ceil(m / 2))`` of its ``m`` words. Found by prefix filtering (Bayardo,
+    Ma and Srikant, "Scaling up all pairs similarity search", WWW 2007): order every word by how many cards have it,
+    rarest first; a pair sharing ``t`` of the smaller card's ``m`` words shares one of that card's ``m - t + 1``
+    rarest words. So each card is looked up only by its rarest words, never against every other card (an 8,738-card
+    vault: about 38 million pairs before). The caller still applies the full test to every pair."""
+    by_key: dict[str, set] = {}
+    for cid, keys in known.items():
+        for k in keys:
+            by_key.setdefault(k, set()).add(cid)
+    pairs: set = set()
+    for cid, keys in known.items():
+        words = sorted((k for k in keys if k.startswith('w:')), key=lambda k: (len(by_key[k]), k))
+        m = len(words)
+        t = max(2, -(-m // 2))
+        probe = words[:m - t + 1] if m >= t else []
+        probe += [k for k in keys if k.startswith('a:')]
+        for k in probe:
+            for other in by_key[k]:
+                if other != cid:
+                    pairs.add((cid, other) if cid < other else (other, cid))
+    return pairs
+
+
 def candidate_pairs(cards, *, limit: int = 200) -> list[dict]:
     """Cross-domain pairs that share a cheap key and have no bridge yet: the pairs a merge check should judge.
 
@@ -192,22 +217,19 @@ def candidate_pairs(cards, *, limit: int = 200) -> list[dict]:
     known = {cid: _keys(card) for cid, card in cards.items()}
     bridged = _bridged(cards)
     out = []
-    ids = sorted(cards)
-    for i, a in enumerate(ids):
-        card_a = cards[a]
-        for b in ids[i + 1:]:
-            card_b = cards[b]
-            if card_a.domain == card_b.domain or frozenset((a, b)) in bridged:
-                continue
-            shared = known[a] & known[b]
-            aliases = {k for k in shared if k.startswith('a:')}
-            words = {k for k in shared if k.startswith('w:')}
-            smaller = min(len({k for k in known[a] if k.startswith('w:')}),
-                          len({k for k in known[b] if k.startswith('w:')})) or 0
-            if not aliases and not (len(words) >= 2 and smaller and len(words) * 2 >= smaller):
-                continue
-            out.append({'a': a, 'b': b, 'domains': [card_a.domain, card_b.domain],
-                        'shared': sorted(k.split(':', 1)[1] for k in shared)})
+    for a, b in _pairs_sharing_enough(known):
+        card_a, card_b = cards[a], cards[b]
+        if card_a.domain == card_b.domain or frozenset((a, b)) in bridged:
+            continue
+        shared = known[a] & known[b]
+        aliases = {k for k in shared if k.startswith('a:')}
+        words = {k for k in shared if k.startswith('w:')}
+        smaller = min(len({k for k in known[a] if k.startswith('w:')}),
+                      len({k for k in known[b] if k.startswith('w:')})) or 0
+        if not aliases and not (len(words) >= 2 and smaller and len(words) * 2 >= smaller):
+            continue
+        out.append({'a': a, 'b': b, 'domains': [card_a.domain, card_b.domain],
+                    'shared': sorted(k.split(':', 1)[1] for k in shared)})
     out.sort(key=lambda p: (-len(p['shared']), p['a'], p['b']))
     return out[:limit]
 

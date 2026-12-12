@@ -211,8 +211,10 @@ class RegroupConfig:
     #: domain). Below it the names are not clear enough to click on: the groups stay headings on the page. A signal
     #: line (decision D-05), tuned by how often executed splits are later regrouped again.
     smell_pass: float = 0.8
-    #: Member cards sampled per new name (all of them when a name has fewer).
-    smell_per_group: int = 5
+    #: Member cards sampled per new name (all of them when a name has fewer). Protects: the same names pass or fail
+    #: by what the plan says, not by which cards were drawn. From the retest: one plan re-sampled 6 times at 5 per
+    #: name scored 0.73-0.93 (one fail at 0.8); at 10 per name 0.83-1.0 (all pass); another plan 0.80-0.93 at 10.
+    smell_per_group: int = 10
 
     def __post_init__(self):
         if not isinstance(self.smell_pass, (int, float)) or isinstance(self.smell_pass, bool) \
