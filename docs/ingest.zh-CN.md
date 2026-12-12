@@ -418,7 +418,7 @@ sb ingest <file> --domain <slug> --pillar "<pillar>"   # 把卡片放到这里�
 
 这张单每次从知识库和任务记录现算，不另存任何东西。`sb status` 在 `owner_items` 下给出各项的数量。
 
-`sb status` 还在 `topics` 下报告主题的大小：超过一页地图（25 张卡）的主题，每个附上整理它所在领域的 `sb curate --domain <slug>` 命令；分类体系里有、却没有卡片用的主题数；归在分类体系没列出的主题下的卡片数。对每个超过 25 张卡的主题，`sb curate` 会拿到一份提议，说明它的卡按彼此的关系可以怎样分组（`split_proposals`）。这只是提示：拆不拆仍由 `sb curate` 决定，卡片都不变。少于 5 张卡的组并进它链接最多的那一组，并不进去的列为零散；分完仍超过 25 张的组，标明还要分第二轮。这份提议需要 `curate` 可选依赖（`networkx`）。在一个大型知识库最大的 10 个主题上，一位独立的判官认为其中 9 个的分组合理。
+`sb status` 还在 `pages` 下报告地图页：过线的页（`over_line`；各条线见[讲解](explain.zh-CN.md#页变长时)），每页附上 `sb regroup` 命令；以及空了的分节、支柱组和支柱（`retire`）。对每个超过 40 项的小标题、每个没有小标题却超过 25 项的支柱页，`sb curate` 会拿到一份提议，说明它的卡按彼此的关系可以怎样分组（`split_proposals`）。这只是提示：拆不拆仍由 `sb curate` 决定，卡片都不变。少于 5 张卡的组并进它链接最多的那一组，并不进去的列为零散；分完仍超过 40 张的组，标明还要分第二轮。这份提议需要 `curate` 可选依赖（`networkx`）。在一个大型知识库最大的 10 个主题上，一位独立的判官认为其中 9 个的分组合理。
 
 ## 任务保留的设置
 
@@ -467,7 +467,7 @@ sb job prune --days 30              # 预览旧的回滚日志；加 --apply 才
 | `sb refresh` | 预览会变动的地图页；加 `--apply` 写入。知识库里已有别处来的地图页时，第一次 `--apply` 还会给每页加上 Breadcrumbs 字段 `BC-list-note-field: down`（[详见](new-vault.zh-CN.md#4-检查并生成地图页)） |
 | `sb classify --domain <slug>` | 为没有支柱和主题的卡片提议支柱和主题（`--repair-invalid` 用于分类已不再合法的卡片） |
 | `sb backlog` | 分批对整个领域或整个知识库做分类 |
-| `sb curate --domain <slug>` | 提议修改已有领域的支柱和主题；超过 25 张卡的主题，它会拿到一份怎样拆分的提议（[见上](#待你处理的事)） |
+| `sb curate --domain <slug>` | 提议修改已有领域的支柱和主题；超过 40 项的小标题，它会拿到一份怎样拆分的提议（[见上](#待你处理的事)） |
 | `sb relocate --source-job <job>` | 分类复核建议换领域时，把卡片移到另一个领域 |
 | `sb repillar --plan <file>` | 把卡改放到同一领域的另一个支柱：按 JSON 计划，或用 `--ids … --to <支柱>` 点名（[explain.zh-CN.md](explain.zh-CN.md#手动挪卡sb-repillar)） |
 | `sb domcreate --domain <slug> ...` | 根据已有卡片提议一个新领域；挪空的支柱在同一事务里去掉 |

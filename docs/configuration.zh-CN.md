@@ -242,6 +242,6 @@ mode = "sequential"          # sequential | parallel
 | `api` | `httpx` | API 执行器 |
 | `mcp` | `mcp` | `sb serve` |
 | `review` | `fsrs`（固定版本） | `sb review`、`sb today` 和 `sb daily` 的复习页（没有它时，`sb daily` 只写 `HOME.md`）；`sb status` 里的复习统计 |
-| `curate` | `networkx` | `sb curate` 为超过 25 张卡的主题给出拆分提议 |
+| `curate` | `networkx` | `sb curate` 为超过 40 项的小标题给出拆分提议，以及 `sb regroup` 的 Louvain 提示 |
 | `export` | `markdown`、`pymdown-extensions` | `sb export --html` |
 | `test` | 以上全部，加上 `pytest` | 运行测试 |
