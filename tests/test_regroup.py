@@ -534,8 +534,9 @@ def test_a_host_executor_is_told_before_any_plan_when_the_page_may_need_a_split(
     from secondbrain.executors.host import HostExecutor
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=8, ptr_cards=2)
     host = HostExecutor(command='sb')
-    with pytest.raises(ValueError, match='needs the name smell check'):
+    with pytest.raises(ValueError, match='needs the name smell check') as told:
         regroup.run(root, domain='rag', pillar='大支柱', producer=host, reviewer=host, apply_changes=True)
+    assert '[executor.reviewer]' in str(told.value)
     state = jobs.load(root, regroup.job_id_of(regroup.packet_of(read_snapshot(root), 'rag', '大支柱')))
     assert not state.get('runs')  # no plan was asked for
 
@@ -582,3 +583,30 @@ def test_the_cards_in_no_section_are_a_section_a_split_takes_whole_and_one_it_ca
              'pillars': [plan['pillars'][0], {**plan['pillars'][1], 'name': loose}]}
     with pytest.raises(AnswerError, match='stands for the cards in no section'):
         regroup.validate(pkt, named)
+
+
+def test_the_host_refusal_names_a_config_key_that_exists():
+    """D-12 (2): the refusal sent the reader to "[reviewer] in sb.toml", a section config.parse refuses. Every
+    [section] it names must be one the config reads, and the reviewer it asks for must land where the smell check
+    looks for it."""
+    from secondbrain import config
+    names = re.findall(r'\[([a-z_.]+)\]', regroup.HOST_SMELL_REFUSAL)
+    assert 'executor.reviewer' in names
+    for name in names:
+        head, _, role = name.partition('.')
+        settings = config.parse({head: {role: {'kind': 'openai', 'base_url': 'https://x.invalid', 'model': 'm'}}})
+        assert getattr(settings, role).model == 'm'
+
+
+def test_a_split_plan_given_under_a_host_executor_is_refused_with_the_same_words(tmp_path, monkeypatch):
+    """Judge (second reading, not blocking): `sb regroup --plan <split> --executor host` skipped the check before
+    the plan and stopped inside the host executor ("needs the packet file path"). It is refused with the same text."""
+    from secondbrain.executors.host import HostExecutor
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=8, ptr_cards=0)
+    ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
+    plan = {'decision': 'split_pillars', 'argument': '向量与稀疏两类检索分成两柱。',
+            'pillars': [{'name': '向量近似索引', 'why': '向量近似索引。', 'card_ids': ids[:4]},
+                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'card_ids': ids[4:]}]}
+    with pytest.raises(ValueError, match=re.escape('[executor.reviewer]')):
+        regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=HostExecutor(command='sb'),
+                    apply_changes=True)

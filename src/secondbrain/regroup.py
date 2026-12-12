@@ -983,6 +983,19 @@ def _summary(res, packet: dict, candidate: dict, *, proposed: dict | None = None
     }
 
 
+#: What a host executor is told when a split or a new domain is in reach (D-12). The key it names is one
+#: :func:`secondbrain.config.parse` reads (a test holds it to that).
+HOST_SMELL_REFUSAL = (
+    'a split or a new domain needs the name smell check, answered within the run by a model of another family than '
+    'the plan writer; a host executor hands its tasks off instead. Set [executor.reviewer] in the config file '
+    '($SECONDBRAIN_CONFIG, else ~/.config/secondbrain/config.toml) to a model of another family than '
+    '[executor.producer], and run with --executor api; a host executor can still section the pages sections can hold')
+
+
+def _is_host(executor) -> bool:
+    return getattr(executor, 'name', None) == 'host'
+
+
 def _decide(root: Path, job_id: str, packet: dict, candidate: dict, smell_executor) -> tuple[dict, dict | None]:
     """The decision to execute: ``candidate``, or its :func:`fallback` when its new names fail the smell check."""
     if candidate['decision'] not in SMELL_DECISIONS:
@@ -990,6 +1003,8 @@ def _decide(root: Path, job_id: str, packet: dict, candidate: dict, smell_execut
     if smell_executor is None:
         raise ValueError(f'{candidate["decision"]} needs the name smell check: give a model of another family than '
                          'the plan\'s writer (the reviewer), or choose section or keep')
+    if _is_host(smell_executor):  # a plan given with --plan, or a job continued with --job, under --executor host
+        raise ValueError(HOST_SMELL_REFUSAL)
     sha = digest(jobs.encoded(candidate))
     smell = jobs.load(root, job_id).get('smell')
     if not (isinstance(smell, dict) and smell.get('candidate_sha256') == sha):
@@ -1072,13 +1087,10 @@ def run(
     packet = jobs.read_input(root, job_id)
     smell = smell or reviewer
     if plan_spec is None and not (packet.get('page') or {}).get('sections_can_fit', True) \
-            and getattr(smell, 'name', None) == 'host':
+            and _is_host(smell):
         # this page may need a split, and a split needs the smell check now, inside this run: a host hand-off
         # answers later, so say so before any plan is written rather than stop half way
-        raise ValueError('this page may need a split, and a split needs the name smell check, answered by a model '
-                         'of another family than the plan writer within the run; a host executor hands its tasks '
-                         'off instead. Configure an API reviewer ([reviewer] in sb.toml) and run with '
-                         '--executor api, or regroup the pages sections can hold')
+        raise ValueError('this page may be past what sections hold: ' + HOST_SMELL_REFUSAL)
 
     if plan_spec is not None:
         proposed = validate(packet, plan_spec)

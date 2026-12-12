@@ -31,6 +31,14 @@ sb regroup --map --domain <domain> --executor api --apply                  # a m
 sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
+**在 `--executor host` 下**（插件的缺省模式），`sb regroup` 像别的作业一样把方案和复核交给宿主的子代理：每个运行用
+`sb job submit` 交回答案，再跑 `sb regroup --job <id> [--apply]`。这条路能做 `section`（分节装得下的支柱页、领域的地图页）
+和 `keep`。拆柱（`split_pillars`）和拆新领域要在同一次运行里过组名气味检，交接答不了：所以分节装不下的页（多于 400 项），
+运行在写方案之前就被拒；在 host 下用 `--plan` 给的拆柱方案、用 `--job` 续跑的拆柱作业，也照同样的话拒。这样的页，
+在配置文件（`$SECONDBRAIN_CONFIG`，没设时 `~/.config/secondbrain/config.toml`）里设 `[executor.reviewer]`，
+用和 `[executor.producer]` 不同家族的模型，再用 `--executor api` 跑；`[explain.reviewer]`、`[export.reviewer]`
+设了的话，`sb regroup` 先用它们（[configuration.zh-CN.md](configuration.zh-CN.md#regroup)）。
+
 程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节；分过节的页上，不在任何节里的卡列成一个叫“（未分节）”的节，拆柱时也能整节点它），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 × 0.8 = 480 项（真实的分节不会个个满），且不超过 400 项的安全线：过了安全线，分得再好也会被切开；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 10 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
 
 ### 手动挪卡：`sb repillar`

@@ -203,6 +203,18 @@ mode = "sequential"          # sequential | parallel
 
 细节见 [export.zh-CN.md](export.zh-CN.md)。
 
+### `[regroup]`
+
+| 配置项 | 默认值 | 含义 |
+|---|---|---|
+| `smell_pass` | 0.8 | `sb regroup` 拆支柱或拆新领域之前，另一家模型只拿到新名字和各自一句说明，要把抽样的卡分对的比例。低于它，这几组就留在页内当小标题（[explain.zh-CN.md](explain.zh-CN.md)）。检查在复核模型上跑。 |
+| `smell_per_group` | 10 | 每个新名字抽几张卡（一个名字下不够这么多就全抽）。取 5 时同一个方案过不过要看抽到哪几张。 |
+
+气味检用 `sb regroup` 的复核模型：`[explain.reviewer]`，没设用 `[export.reviewer]`，再没有用 `[executor.reviewer]`；
+它必须和写方案的模型不同家族（调用前核一次，调用后按端点报回的模型再核一次）。host 执行器跑不了气味检：在
+`--executor host` 下，`sb regroup` 能分节、能记“不动”，拆柱或拆新领域要用 `--executor api` 并设好这样的复核模型
+（[explain.zh-CN.md](explain.zh-CN.md)）。
+
 ### `[taxonomy]` 和 `[git]`
 
 | 配置项 | 默认值 | 含义 |

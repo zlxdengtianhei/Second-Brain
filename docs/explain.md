@@ -45,6 +45,16 @@ sb regroup --map --domain <domain> --executor api --apply                  # a m
 sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
+**Under `--executor host`** (the plugin's default), `sb regroup` hands the plan and its review to the host's
+sub-agents like any job: answer each run with `sb job submit`, then `sb regroup --job <id> [--apply]`. That serves
+`section` (a pillar page sections can hold, a map's root page) and `keep`. A split (`split_pillars`) or a new domain
+needs the name smell check inside the run, which a hand-off cannot answer. So on a page past what sections hold (more
+than 400 items) the run is refused before any plan is written, and a split given with `--plan` or continued with
+`--job` under host is refused the same way. For those pages, set `[executor.reviewer]` in the config file
+(`$SECONDBRAIN_CONFIG`, else `~/.config/secondbrain/config.toml`) to a model of another family than
+`[executor.producer]`, and run with `--executor api`; `sb regroup` reads `[explain.reviewer]`, then
+`[export.reviewer]`, first when they are set ([configuration.md](configuration.md#regroup)).
+
 The program freezes the evidence: the page's size and the lines it is past, the domain's question and pillars, the
 pillar's `why`, all member cards (home cards plus cross-domain pointers, title, essence and current section; on a sectioned page the cards in no section are listed as one more section, "(in no section)", which a split can take whole), and
 Louvain hint groups. The model answers one decision:
