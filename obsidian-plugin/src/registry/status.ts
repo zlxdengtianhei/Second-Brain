@@ -11,6 +11,8 @@ export interface CardMeta {
 	id: string;
 	title?: string;
 	domain?: string;
+	/** Every domain the card belongs to: its own and those whose pillar page points at it. Empty: just `domain`. */
+	domains?: readonly string[];
 	kind?: string;
 	status?: string;
 	path?: string;
@@ -106,13 +108,17 @@ export function summarize(
 	for (const meta of cards) {
 		known.add(meta.id);
 		const st = result.states.get(meta.id);
-		const domain = meta.domain ?? "";
-		let row = domains.get(domain);
-		if (!row) domains.set(domain, (row = emptyCounts()));
+		const cardDomains = metaDomains(meta);
+		const rows: Counts[] = [];
+		for (const d of new Set(cardDomains.length ? cardDomains : [""])) {
+			let row = domains.get(d);
+			if (!row) domains.set(d, (row = emptyCounts()));
+			rows.push(row);
+		}
 		const s = studyState(st, masteredDays);
 		const due = isDue(st, now, dayStartHour);
 		const reviewed = st !== undefined && st.lastDay === today;
-		for (const b of [totals, row]) {
+		for (const b of [totals, ...rows]) {
 			b.total++;
 			b[s]++;
 			if (s !== "unlearned") b.learned++;
@@ -234,9 +240,20 @@ export function learningOrder<T extends CardMeta>(cards: T[]): { ordered: T[]; c
 	return { ordered, cycleBreaks };
 }
 
+export function metaDomains(meta: CardMeta): readonly string[] {
+	if (meta.domains && meta.domains.length) return meta.domains;
+	return meta.domain ? [meta.domain] : [];
+}
+
+/** True when no domains are chosen, or the card belongs to one of them (mirrors `_in_domains` in review_registry.py). */
+export function inDomains(meta: CardMeta, domains: readonly string[]): boolean {
+	if (domains.length === 0) return true;
+	return metaDomains(meta).some((d) => domains.includes(d));
+}
+
 export function eligibleNew(meta: CardMeta, domains: readonly string[]): boolean {
 	if (meta.kind === "record" || meta.status === "needs-review") return false;
-	return domains.length === 0 || domains.includes(meta.domain ?? "");
+	return inDomains(meta, domains);
 }
 
 export interface Queue<T extends CardMeta> {
@@ -265,7 +282,7 @@ export function buildQueue<T extends CardMeta>(
 		const st = result.states.get(meta.id);
 		if (!st) {
 			if (eligibleNew(meta, domains)) candidates.push(meta);
-		} else if (isDue(st, now, dayStartHour)) {
+		} else if (isDue(st, now, dayStartHour) && inDomains(meta, domains)) {
 			due.push([st.due, meta.id, meta]);
 		}
 	}
