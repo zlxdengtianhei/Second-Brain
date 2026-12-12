@@ -23,7 +23,9 @@ Choose the cheapest decision that brings the page within its lines:
      `lines.headings` and `lines.group_items`: place every card, or leave room for that heading.
 2. `split_pillars` — sibling pillars in the same domain. Only when `page.sections_can_fit` is false (sections cannot
    hold the page). `pillars: [{name, why, card_ids?, from_sections?}]`; every member exactly once. Each current
-   section follows its cards: cutting along whole sections (`from_sections`) keeps them intact. Each new pillar must
+   section follows its cards: cutting along whole sections (`from_sections`) keeps them intact. On a sectioned
+   page the members in no section are listed as one more section (`kind: unsectioned`); a split places them too,
+   whole with `from_sections` or by `card_ids`, and they stay in no section in their new pillar. Each new pillar must
    hold at most `lines.grouped_capacity` items; a new pillar still past a line is sectioned in a later round.
 3. `new_domain` — carve members into a new domain (`slug`, `moc`, `question`, `pillars` as above). Only when
    `page.sections_can_fit` is false and the members form a subject that can be learned on its own.

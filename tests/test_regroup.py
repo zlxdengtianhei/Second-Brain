@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -552,9 +553,10 @@ def test_a_sectioned_page_past_the_safety_line_is_past_a_line_and_beyond_section
     assert pagelines.beyond_sections(page)
 
 
-def test_a_split_by_whole_sections_is_told_which_cards_are_in_no_section(tmp_path, monkeypatch):
-    """Fix round: the 404-card page was split by whole sections three times and each time left out the cards in no
-    section (11), while the refusal listed only 8 of them. It now lists them all and says why they were missed."""
+def test_the_cards_in_no_section_are_a_section_a_split_takes_whole_and_one_it_cannot_forget(tmp_path, monkeypatch):
+    """D-11 (1): the 404-card page was split by whole sections in four rounds, and every plan left out the 11 cards
+    in no section, which no from_sections reached. The packet now lists them as one more section; a split that takes
+    it whole passes, one that leaves it out is refused naming it, and the name is not one an answer may give."""
     import yaml
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
     path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
@@ -564,8 +566,19 @@ def test_a_split_by_whole_sections_is_told_which_cards_are_in_no_section(tmp_pat
         {'name': '向量节', 'cards': ids[:3]}, {'name': '稀疏节', 'cards': ids[3:5]}]
     path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
     pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
+    loose = regroup.UNSECTIONED[pkt['language']]
+    assert [(s['name'], s['kind'], s['size']) for s in pkt['sections']] == [
+        ('向量节', 'section', 3), ('稀疏节', 'section', 2), (loose, 'unsectioned', 2)]
+    assert sorted(m['id'] for m in pkt['members'] if m.get('section') == loose) == ids[5:]
     plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个问题。',
             'pillars': [{'name': '向量近似索引', 'why': '向量近似索引。', 'from_sections': ['向量节']},
                         {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'from_sections': ['稀疏节']}]}
-    with pytest.raises(AnswerError, match=r'missing 2: .*2 of them are in no section'):
+    with pytest.raises(AnswerError, match=r"missing 2: .*2 in section '%s' \(the cards in no section" % re.escape(loose)):
         regroup.validate(pkt, plan)
+    plan['pillars'][1]['from_sections'].append(loose)
+    regroup.validate(pkt, plan)
+    assert regroup._carried(pkt, ids[3:]) == [('稀疏节', ids[3:5])]  # they stay in no section in the new pillar
+    named = {'decision': 'split_pillars', 'argument': plan['argument'],
+             'pillars': [plan['pillars'][0], {**plan['pillars'][1], 'name': loose}]}
+    with pytest.raises(AnswerError, match='stands for the cards in no section'):
+        regroup.validate(pkt, named)

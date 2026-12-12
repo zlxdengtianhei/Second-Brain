@@ -30,8 +30,9 @@ its bytes stay in the rollback journal. The result lists `topics_before` per car
 
 The lines are on the generated page, not on how deep the map is (`secondbrain.pagelines`): a page without headings
 reads well up to 25 items; a page with headings, up to 15 headings of at most 40 items each. A page is not cut into
-numbered parts by position; only past a safety line of 400 items is it cut, and `sb refresh` reports that
-(`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
+numbered parts by position; only past a safety line of 400 items is it cut, between sections (a section is cut
+inside only when it alone holds more, reported as `section_over_safety_line`), each part titled and linked by its
+first and last section, and `sb refresh` reports that (`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
 
 `sb status` lists the pages past a line under `pages.over_line` (worst first, with the `sb regroup` command), and
 the empty sections, pillar groups and pillars under `pages.retire`. `sb regroup` runs the closed loop (plan + atomic
@@ -45,7 +46,7 @@ sb regroup --retire [--domain <domain>] --apply                            # emp
 ```
 
 The program freezes the evidence: the page's size and the lines it is past, the domain's question and pillars, the
-pillar's `why`, all member cards (home cards plus cross-domain pointers, title, essence and current section), and
+pillar's `why`, all member cards (home cards plus cross-domain pointers, title, essence and current section; on a sectioned page the cards in no section are listed as one more section, "(in no section)", which a split can take whole), and
 Louvain hint groups. The model answers one decision:
 
 - `section`: headings on the page (a pillar's sections, a map's pillar groups), written to the taxonomy file only;

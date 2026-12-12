@@ -46,8 +46,9 @@ def _card(n, domain, title, pillar=None, topic=None, rels=None):
 def snapshot(words=ZH):
     """Two maps: A (domains ``da`` and ``db``, with a taxonomy) and B (``dc``, without one).
 
-    Map A has a pillar whose first topic is cut into two parts when the safety line
-    is lowered to 25 (30 cards; the tests that record pages lower it), a pillar that
+    Map A has a pillar whose first topic alone holds more than the safety line when
+    it is lowered to 25 (30 cards; the tests that record pages lower it), so the page
+    is cut between sections and that topic inside, a pillar that
     lists a topic twice (one heading), a pillar group holding the first pillar (the
     others stand under the ungrouped heading), a three-level pillar with one section
     and a card in no section, a three-level pillar without sections, cards with missing

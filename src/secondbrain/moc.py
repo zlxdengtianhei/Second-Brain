@@ -371,6 +371,50 @@ def _taxonomy_structure(taxonomy, moc_title, issues):
 # --------------------------------------------------------------------------
 # Page plan: what every page lists (the lines in secondbrain.pagelines read it)
 # --------------------------------------------------------------------------
+def _parts_by_section(groups, cap):
+    """``groups`` cut into parts of at most ``cap`` items at group boundaries (D-11): a section never spans two parts
+    unless it alone holds more than ``cap`` items; then it is cut inside (the parts after the first marked continued)
+    and its name is returned among the sections cut. Returns ``(parts, cut_sections)``; one part unless the page is
+    past the safety line."""
+    parts, cur, n, cut = [], [], 0, []
+    for g in groups:
+        size = len(g.items)
+        if cur and n + size > cap:
+            parts.append(cur)
+            cur, n = [], 0
+        if size <= cap:
+            cur.append(g)
+            n += size
+            continue
+        cut.append(g.name)
+        sub = _parts([g], cap)
+        for i, piece in enumerate(sub):
+            if i < len(sub) - 1:
+                parts.append(piece)
+            else:
+                cur, n = list(piece), sum(len(x.items) for x in piece)
+    parts.append(cur)
+    return parts, cut
+
+
+def _part_label(groups):
+    """The name of a part: the sections it holds, first to last (a pointer or unsectioned block by its label)."""
+    L = labels.moc()
+    shown = [g for g in groups if g.items]
+
+    def name(g):
+        if g.kind == "pointers":
+            label = L["pointers_short"]
+        else:
+            label = g.name if g.name is not None else L["unsectioned"]
+        return label + (L["continued"] if g.continued else "")
+    if not shown:
+        return ""
+    if len(shown) == 1:
+        return name(shown[0])
+    return L["part_range"] % (name(shown[0]), name(shown[-1]))
+
+
 def _parts(groups, cap):
     """``groups`` cut into pages of at most ``cap`` items (a group continues onto the next part, marked continued).
     One part unless the page is past the safety line."""
@@ -504,16 +548,22 @@ def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues):
         topic_of = {c.id: c.fm.get("topic") for c in buckets.get(p.name, ())}
         ptr_ids = [r.get('into') for r in here_pointers.get(p.name, ())]
         groups = _pillar_groups(p, home, ptr_ids, order_rank, topic_of, moc_title, issues)
-        parts = _parts(groups, SAFETY_ITEMS)
+        parts, cut_sections = _parts_by_section(groups, SAFETY_ITEMS)
         if len(parts) > 1:
             issues.append({"code": "page_over_safety_line", "moc": moc_title, "pillar": p.name,
                            "items": sum(len(g.items) for g in groups), "limit": SAFETY_ITEMS, "parts": len(parts),
-                           "detail": "a pillar page lists more items than the safety line and is cut into parts; "
-                                     "sb regroup sections or splits it"})
+                           "detail": "a pillar page lists more items than the safety line and is cut into parts "
+                                     "at its section boundaries; sb regroup splits it"})
+        for name in cut_sections:
+            issues.append({"code": "section_over_safety_line", "moc": moc_title, "pillar": p.name,
+                           "section": name, "limit": SAFETY_ITEMS,
+                           "detail": "one section alone holds more items than the safety line and is cut inside; "
+                                     "sb regroup splits the pillar"})
         stem = _pillar_stem(p.name)
         for i, part in enumerate(parts, 1):
             pages.append(PageSpec("pillar", moc_title, prefix + _pillar_filename(p.order, stem, i), doms, p.name,
-                                  tuple(part), i, len(parts)))
+                                  tuple(part), i, len(parts),
+                                  part_label=_part_label(part) if len(parts) > 1 else ""))
     if residual_total:
         L = labels.moc()
         groups = [g for g in (Group(L["missing_header"], tuple(c.id for c, _ in missing), "residual"),
@@ -612,7 +662,7 @@ def _render_residual(moc_title, spec, notes, root_rel, ctx, domain_to_moc, cards
 
 def _render_root(moc_title, moc_domains, narrative, spec, pillar_meta, pillar_counts,
                  pillar_links, residual_links, residual_total, bridges,
-                 root_rel, flat_page_links, links_between=(), pillar_pointer_counts=None):
+                 root_rel, flat_page_links, links_between=(), pillar_pointer_counts=None, part_labels=None):
     L = labels.moc()
     ptr_counts = pillar_pointer_counts or {}
     text = [BC_FRONTMATTER + "# %s" % moc_title, ""]
@@ -646,7 +696,8 @@ def _render_root(moc_title, moc_domains, narrative, spec, pillar_meta, pillar_co
             else:
                 line = L["pillar_line"] % (l0, count)
             if len(links) > 1:
-                line += L["pages"] + " · ".join(_link(p, "p%d" % i) for i, p in enumerate(links, 1))
+                names = (part_labels or {}).get(name) or ["p%d" % i for i in range(1, len(links) + 1)]
+                line += L["pages"] + " · ".join(_link(p, n) for p, n in zip(links, names))
             text.append(line)
         if headed:
             text.append("")
@@ -730,6 +781,7 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
     files = {}
     flat = []  # list of _PageLink in page order (non-root)
     pillar_links = {}
+    pillar_part_labels = {}
     for spec in plan["pages"]:
         if spec.kind != "pillar":
             continue
@@ -739,7 +791,8 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
                                    pointer_view=pointer_view.get(p.name, {}), overlap_notices=card_notices)
         files[spec.path] = text.encode("utf-8")
         pillar_links.setdefault(p.name, []).append(spec.path)
-        flat.append(_PageLink(labels.moc()["page_label"] % spec.part, spec))
+        pillar_part_labels.setdefault(p.name, []).append(spec.part_label or "p%d" % spec.part)
+        flat.append(_PageLink(spec.part_label or labels.moc()["page_label"] % spec.part, spec))
     pillar_counts = {p.name: len(plan["buckets"].get(p.name, ())) for p in tax.pillars}
     pillar_pointer_counts = {name: len(ids) for name, ids in cross_pointer_ids_by_pillar.items()}
 
@@ -760,7 +813,7 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
                              pillar_links, residual_links, residual_total, tax.bridges, root_rel,
                              [(pl.label, pl.spec.path) for pl in flat],
                              links_between=graph.lines(moc_title),
-                             pillar_pointer_counts=pillar_pointer_counts)
+                             pillar_pointer_counts=pillar_pointer_counts, part_labels=pillar_part_labels)
     files[root_rel] = root_text.encode("utf-8")
 
     def page_metrics(spec, label, text):
@@ -796,7 +849,8 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
     notices = overlap_notices or {}
     pointer_view = pointer_view or {}
     first = spec.part == 1
-    text = [BC_FRONTMATTER + "# %s · %s" % (moc_title, p.name), ""]
+    text = [BC_FRONTMATTER + "# %s · %s" % (moc_title, p.name)
+            + (" · %s" % spec.part_label if spec.part_label else ""), ""]
     if spec.parts > 1:
         text.append(L["pillar_page"] % (spec.part, spec.parts))
         text.append("")

@@ -94,8 +94,8 @@ def test_english_map_pages_carry_no_chinese_text():
         assert not CJK.search(path + text), (path, CJK.findall(path + text))
     root = pages['20_MOCs/Example Map A.md']
     assert '## Pillars' in root and '## Related maps' in root and '- **(unknown)**' in root
-    assert '[other map: Example Map B]' in pages['20_MOCs/Example Map A/01Structure--02.md']
-    assert '[[10_Knowledge/db/c032.md|A/B compared]]' in pages['20_MOCs/Example Map A/01Structure--02.md']
+    assert '[other map: Example Map B]' in pages['20_MOCs/Example Map A/01Structure--03.md']
+    assert '[[10_Knowledge/db/c032.md|A/B compared]]' in pages['20_MOCs/Example Map A/01Structure--03.md']
 
 
 def test_without_a_config_file_pages_are_english():

@@ -68,8 +68,8 @@ class Group:
 @dataclass(frozen=True)
 class PageSpec:
     """What one generated page lists. ``kind``: ``map`` (a map's root page), ``pillar``, ``residual``. ``part`` and
-    ``parts`` number a page cut at :data:`SAFETY_ITEMS`; ``extra_items`` are clickable lines outside the groups (the
-    residual line on a map page)."""
+    ``parts`` number a page cut at :data:`SAFETY_ITEMS`, and ``part_label`` names a part by the sections it holds;
+    ``extra_items`` are clickable lines outside the groups (the residual line on a map page)."""
 
     kind: str
     moc: str
@@ -80,6 +80,7 @@ class PageSpec:
     part: int = 1
     parts: int = 1
     extra_items: int = 0
+    part_label: str = ''
 
     @property
     def items(self) -> int:

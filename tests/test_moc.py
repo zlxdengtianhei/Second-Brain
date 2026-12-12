@@ -527,3 +527,44 @@ def test_a_pointer_of_a_shared_map_listed_in_a_section_is_shown_as_a_pointer():
     line = next(l for l in page.splitlines() if "c1.md" in l)
     marker = labels.moc()["pointer_line"].split("%s")[1]  # the words between the link and the domain
     assert marker in line, line
+
+
+def test_a_page_past_the_safety_line_is_cut_between_sections_and_each_part_is_named_by_its_sections(monkeypatch):
+    """D-11 ②: past the safety line a sectioned page is cut at section boundaries (a section never spans two parts),
+    each part's title and its link on the map page name the sections it holds, not p1/p2; a section that alone holds
+    more than the line is cut inside and reported."""
+    monkeypatch.setattr(moc, "SAFETY_ITEMS", 10)
+    cat = catalog({"flat": "平铺图"})
+    ids = ["c%d" % i for i in range(1, 15)]
+    sections = [{"name": "甲节", "cards": ids[0:4]}, {"name": "乙节", "cards": ids[4:8]},
+                {"name": "丙节", "cards": ids[8:12]}]  # and c13, c14 in no section
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"], "sections": sections}]}}
+    cards = {cid: make_card(i, "flat", "支柱P", "支柱P") for i, cid in enumerate(ids, 1)}
+    snap = snapshot(cards, tax, cat)
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == "支柱P"]
+    held = [[g.name for g in p.groups if g.items] for p in pages]
+    assert held == [["甲节", "乙节"], ["丙节", None]]  # 4 + 4 fit in 10; 丙节 (4) would make 12: a new part
+    assert not any(g.continued for p in pages for g in p.groups)
+    unsectioned = labels.moc()["unsectioned"]
+    assert [p.part_label for p in pages] == [labels.moc()["part_range"] % ("甲节", "乙节"),
+                                             labels.moc()["part_range"] % ("丙节", unsectioned)]
+    proj = moc.build_mocs(snap, pointers=[])
+    text = page_texts(proj)
+    assert text["20_MOCs/平铺图/01支柱P--02.md"].splitlines()[3] == "# 平铺图 · 支柱P · " + pages[1].part_label
+    root = text["20_MOCs/平铺图.md"]
+    assert "[[20_MOCs/平铺图/01支柱P--01.md|%s]]" % pages[0].part_label in root
+    assert "[[20_MOCs/平铺图/01支柱P--02.md|%s]]" % pages[1].part_label in root
+    assert "|p1]]" not in root and "|p2]]" not in root
+    assert not [i for i in proj.issues if i["code"] == "section_over_safety_line"]
+
+    # a section alone past the line: cut inside, the later piece marked continued, and reported
+    big = [{"name": "大节", "cards": ids[0:12]}]
+    tax["平铺图"]["pillars"][0]["sections"] = big
+    snap = snapshot(cards, tax, cat)
+    pages = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == "支柱P"]
+    assert [[(g.name, len(g.items), g.continued) for g in p.groups if g.items] for p in pages] == [
+        [("大节", 10, False)], [("大节", 2, True), (None, 2, False)]]
+    proj = moc.build_mocs(snap, pointers=[])
+    [issue] = [i for i in proj.issues if i["code"] == "section_over_safety_line"]
+    assert (issue["pillar"], issue["section"]) == ("支柱P", "大节")

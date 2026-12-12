@@ -51,8 +51,10 @@ MOC = {
         'missing_topic': '缺topic',
         'bad_pillar': 'pillar=%r 不在本 MOC taxonomy',
         'bad_topic': 'topic=%r 不属于 pillar=%r',
-        'pillar_page': '_本页过长被切开 %d/%d（过了安全线；分节或拆支柱之后不再切）_',
+        'pillar_page': '_本页过长被切开 %d/%d（过了安全线，在分节之间切开；拆支柱之后不再切）_',
         'unsectioned': '未分节的卡',
+        'pointers_short': '指针',
+        'part_range': '%s—%s',
         'own_cards': '本支柱的卡',
         'ungrouped': '未分组的支柱',
         'continued': '（承接上一页）',
@@ -93,8 +95,10 @@ MOC = {
         'missing_topic': 'topic missing',
         'bad_pillar': "pillar=%r is not in this map's taxonomy",
         'bad_topic': 'topic=%r is not under pillar=%r',
-        'pillar_page': '_Page cut in parts %d/%d (past the safety line; sectioned or split, it is one page again)_',
+        'pillar_page': '_Page cut in parts %d/%d (past the safety line, cut between sections; split, it is one page again)_',
         'unsectioned': 'Cards in no section yet',
+        'pointers_short': 'Pointers',
+        'part_range': '%s – %s',
         'own_cards': 'Cards of this pillar',
         'ungrouped': 'Pillars in no group',
         'continued': ' (continued)',
@@ -557,6 +561,9 @@ FORBIDDEN_PILLAR_NAMES = frozenset({
     'other', 'others', 'misc', 'miscellaneous', 'uncategorized',
 })
 FORBIDDEN_PILLAR_SUBSTRINGS = ('其他', '其它', '杂项')
+
+#: The name a regroup packet gives the members of a sectioned pillar page in no section (``regroup.UNSECTIONED``).
+UNSECTIONED_IN_PACKET = {'zh': '（未分节）', 'en': '(in no section)'}
 
 
 #: Words :func:`secondbrain.textnorm.near_same` leaves out before it compares two texts: pointers ("this"), question

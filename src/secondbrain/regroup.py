@@ -40,7 +40,7 @@ from .store import digest
 from .vault import read_snapshot
 
 KIND = 'regroup'
-METHOD = 'regroup/2'
+METHOD = 'regroup/3'
 DECISIONS = ('section', 'split_pillars', 'new_domain', 'keep')
 #: Decisions open on a map's root page (its items are pillars, so splitting cards is not one of them).
 MAP_DECISIONS = ('section', 'keep')
@@ -155,6 +155,18 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n - 1] + '…'
 
 
+#: The name the packet gives the members of a sectioned pillar page that are in no section (D-11), so a split by
+#: whole sections takes them with ``from_sections`` like any section. Only the packet carries it: it is never written
+#: as a section (it moves nowhere as one: a new pillar shows those cards in no section) and no answer may use it as a
+#: name.
+UNSECTIONED = labels.UNSECTIONED_IN_PACKET
+
+
+def _language(snapshot) -> str:
+    cat_lang = (snapshot.catalog or {}).get('language') if isinstance(snapshot.catalog, dict) else None
+    return cat_lang if cat_lang in ('zh', 'en') else config.current().card_language
+
+
 def _is_forbidden_name(name: str) -> bool:
     low = name.strip().lower()
     if low in FORBIDDEN_NAMES:
@@ -227,6 +239,10 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
     member_ids = {m.card_id for m in pillar_mems if m.card_id in snapshot.cards}
     via_map = {m.card_id: m.via for m in pillar_mems}
     section_of = {cid: g.name for g in page.groups if g.kind in ('section', 'topic') for cid in g.items}
+    unsectioned = UNSECTIONED[_language(snapshot)]
+    if section_of:  # a sectioned page: its members in no section are one more section of the packet
+        section_of.update({m.card_id: unsectioned for m in pillar_mems
+                           if m.card_id in snapshot.cards and m.card_id not in section_of})
     try:
         groups, scattered = topics.partition(snapshot, member_ids)
     except ImportError:
@@ -257,6 +273,11 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
     why = next((p.get('why', '') for p in pillars if p['name'] == pillar), '')
     sections = [{'name': g.name, 'why': g.why, 'kind': g.kind, 'size': len(g.items)}
                 for g in page.groups if g.kind in ('section', 'topic')]
+    loose = sum(1 for m in members_payload if m.get('section') == unsectioned)
+    if loose:
+        sections.append({'name': unsectioned, 'kind': 'unsectioned', 'size': loose,
+                         'why': 'the members in no section (pointers included): a split places them too, e.g. '
+                                'whole with from_sections; not a name for a section or a pillar'})
     return {
         **head,
         'pillar': {'name': pillar, 'why': why, 'total_members': len(members_payload),
@@ -264,7 +285,8 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
                    'pointer_count': sum(1 for m in members_payload if m['via'] == 'pointer')},
         'sections': sections,
         **({'members_brief': f'more than {BRIEF_FROM} members: each is listed by id, title and section only; '
-                             'answer by whole sections (from_sections) where you can'} if brief else {}),
+                             'answer by whole sections (from_sections) where you can, the section of the '
+                             'cards in no section included'} if brief else {}),
         'members': members_payload,
         'louvain_hints': {
             'groups': [{'id': f'g{i}', 'size': len(g), 'card_ids': list(g),
@@ -276,9 +298,7 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
 
 
 def packet_of(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> dict:
-    cat_lang = (snapshot.catalog or {}).get('language') if isinstance(snapshot.catalog, dict) else None
-    language = cat_lang if cat_lang in ('zh', 'en') else config.current().card_language
-    return {'kind': KIND, 'method_version': METHOD, 'language': language,
+    return {'kind': KIND, 'method_version': METHOD, 'language': _language(snapshot),
             **evidence(snapshot, domain, pillar, pointer_rows)}
 
 
@@ -388,6 +408,8 @@ def _resolve_sections(packet: dict, sections: list, problems: list) -> tuple[lis
 def _check_name(name: str, where: str, problems: list, seen: set, taken=frozenset()) -> None:
     if not 2 <= len(name) <= NAME_MAX or '\n' in name:
         problems.append(f'{where}: name must be 2-{NAME_MAX} chars on one line')
+    elif name in UNSECTIONED.values():
+        problems.append(f'{where}: {name!r} stands for the cards in no section; give a name that says what they are')
     elif _is_forbidden_name(name):
         problems.append(f'{where}: catch-all name {name!r} is not allowed')
     elif name in taken:
@@ -503,13 +525,14 @@ def validate(packet: dict, candidate: dict) -> dict:
             problems.append(f'unknown member ids not on this page: {extra[:8]}')
         missing = sorted(member_set - set(assigned))
         if need_all and missing:
-            # every missing id, up to 60, so one repair can place them all; and say which are in no section,
-            # the cards a split by whole sections (from_sections) leaves out
-            loose = [cid for cid in missing if not section_of.get(cid)]
+            # every missing id, up to 60, so one repair can place them all; and the sections they are in (the
+            # cards in no section are a section of the packet too, the one a split by whole sections forgets)
+            by_section = Counter(section_of.get(cid) or '' for cid in missing)
+            where = '; '.join(f'{n} in section {name!r}' + (' (the cards in no section: take it with from_sections)'
+                                                            if name in UNSECTIONED.values() else '')
+                              for name, n in by_section.most_common() if name)
             problems.append(f'{decision} must place every member (including pointers); missing {len(missing)}: '
-                            f'{missing[:60]}' + (f'; {len(loose)} of them are in no section of the page, so no '
-                                                 'from_sections reaches them: name them with card_ids'
-                                                 if loose else ''))
+                            f'{missing[:60]}' + (f'; {where}' if where else ''))
 
     if decision == 'section' and not is_map:
         sections = candidate.get('sections')
