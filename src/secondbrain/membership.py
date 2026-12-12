@@ -217,21 +217,43 @@ def _distinct_source_count(card) -> int:
     return len(keys)
 
 
-def _overlap_relation_tags(card, snapshot) -> list[str]:
-    tags: set[str] = set()
+@dataclass(frozen=True)
+class OverlapIndex:
+    """What :func:`overlap_notice` reads about the whole vault, gathered once: who points at a card with a strong
+    overlap relation or ``split_from`` it, and the merge-ledger and open-conflict rows. A map build asks the notice
+    of every card, so it builds this once (each card scanning every other card made a build quadratic in the
+    vault's size)."""
+
+    incoming: Mapping[str, frozenset]
+    ledger_rows: Sequence[Mapping]
+    conflict_rows: Sequence[Mapping]
+
+
+def overlap_index(snapshot, ledger_rows: Iterable[Mapping] | None = None,
+                  conflict_rows: Iterable[Mapping] | None = None) -> OverlapIndex:
+    """The :class:`OverlapIndex` of ``snapshot`` (ledger and conflicts read from the vault when not given)."""
+    incoming: dict[str, set[str]] = {}
+    for other in snapshot.cards.values():
+        parent = other.fm.get('split_from')
+        if isinstance(parent, str) and parent and parent != other.id:
+            incoming.setdefault(parent, set()).add('split_from')
+        for rel in other.fm.get('relations') or ():
+            if isinstance(rel, Mapping) and rel.get('type') in OVERLAP_RELATION_TYPES:
+                target = rel.get('target')
+                if isinstance(target, str) and target != other.id:
+                    incoming.setdefault(target, set()).add(str(rel['type']))
+    return OverlapIndex({cid: frozenset(tags) for cid, tags in incoming.items()},
+                        tuple(_resolve_ledger(snapshot, ledger_rows)),
+                        tuple(_resolve_conflicts(snapshot, conflict_rows)))
+
+
+def _overlap_relation_tags(card, index: OverlapIndex) -> list[str]:
+    tags: set[str] = set(index.incoming.get(card.id, ()))
     for rel in card.fm.get('relations') or ():
         if isinstance(rel, Mapping) and rel.get('type') in OVERLAP_RELATION_TYPES:
             tags.add(str(rel['type']))
     if card.fm.get('split_from'):
         tags.add('split_from')
-    for other in snapshot.cards.values():
-        if other.id == card.id:
-            continue
-        if other.fm.get('split_from') == card.id:
-            tags.add('split_from')
-        for rel in other.fm.get('relations') or ():
-            if isinstance(rel, Mapping) and rel.get('target') == card.id and rel.get('type') in OVERLAP_RELATION_TYPES:
-                tags.add(str(rel['type']))
     return sorted(tags)
 
 
@@ -267,7 +289,7 @@ def _has_open_conflict(card_id: str, conflict_rows: Iterable[Mapping]) -> bool:
 def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
                    ledger_rows: Iterable[Mapping] | None = None,
                    conflict_rows: Iterable[Mapping] | None = None,
-                   *, language: str = 'zh') -> str | None:
+                   *, language: str = 'zh', index: OverlapIndex | None = None) -> str | None:
     """Return a concise one-sentence possible-overlap notice, or ``None`` for an independent card.
 
     Covers four high-signal triggers:
@@ -275,6 +297,9 @@ def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
     2. Multi-source merged card (active entry in ``merge_ledger`` or >= 2 distinct sources);
     3. Strong conceptual overlap / lineage (``same_concept_as`` or ``split_from``);
     4. Unresolved factual conflict in ``conflicts.jsonl`` matching ``card`` or ``with``.
+
+    ``index`` (:func:`overlap_index`) replaces ``ledger_rows`` and ``conflict_rows`` when given; a caller that asks
+    for many cards builds it once.
     """
     if isinstance(card, str):
         card = snapshot.cards.get(card)
@@ -285,14 +310,14 @@ def overlap_notice(card, snapshot, pointer_rows: Sequence[dict] | None = None,
     all_domains = domains_of(card.id, snapshot, pointer_rows)
     other_domains = [d for d in all_domains if d != card.domain]
 
-    resolved_ledger = _resolve_ledger(snapshot, ledger_rows)
-    active_merge_count = _active_merge_count(card.id, resolved_ledger)
+    if index is None:
+        index = overlap_index(snapshot, ledger_rows, conflict_rows)
+    active_merge_count = _active_merge_count(card.id, index.ledger_rows)
     distinct_sources = _distinct_source_count(card)
     is_multi_source = active_merge_count >= 1 or distinct_sources >= 2
 
-    rel_tags = _overlap_relation_tags(card, snapshot)
-    resolved_conflicts = _resolve_conflicts(snapshot, conflict_rows)
-    has_conflict = _has_open_conflict(card.id, resolved_conflicts)
+    rel_tags = _overlap_relation_tags(card, index)
+    has_conflict = _has_open_conflict(card.id, index.conflict_rows)
 
     if not other_domains and not is_multi_source and not rel_tags and not has_conflict:
         return None

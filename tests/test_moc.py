@@ -386,3 +386,32 @@ def test_affected_domains_unknown_reports_issue():
     proj = moc.build_mocs(snap, affected_domains={"不存在的域"})
     codes = [i["code"] for i in proj.issues]
     assert "domain_not_in_catalog" in codes
+
+
+# --------------------------------------------------------------------------
+# P0: a map build reads the vault-wide overlap facts once, not once per card
+# --------------------------------------------------------------------------
+def test_a_map_build_gathers_the_overlap_index_once(monkeypatch):
+    from secondbrain import membership
+    cat = catalog({"attention": "Example Attention Map"})
+    pillar = REAL_PILLARS[0]
+    topic = REAL_TOPICS[pillar][0]
+    cards = {"c%d" % i: make_card(i, "attention", pillar, topic) for i in range(1, 400)}
+    cards["c2"].fm["relations"] = [{"type": "same_concept_as", "target": "c1"}]
+    cards["c3"].fm["split_from"] = "c1"
+    calls = []
+    real = membership.overlap_index
+
+    def counted(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(membership, "overlap_index", counted)
+    snap = snapshot(cards, {REAL_FRAG["title"]: REAL_FRAG}, cat)
+    proj = moc.build_mocs(snap, pointers=[])
+    assert len(calls) == 1
+    # the incoming edges still reach the notice of the card they point at (and nothing else gets one)
+    noted = {cid for cid in cards
+             if membership.overlap_notice(cards[cid], snap, [], language="zh") is not None}
+    assert noted == {"c1", "c2", "c3"}
+    text = "".join(page_texts(proj).values())
+    assert "same_concept_as" in text and "split_from" in text
