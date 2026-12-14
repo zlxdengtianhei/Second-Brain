@@ -32,18 +32,29 @@ sb recover <job> --rollback           # every byte back
 sb regroup --scan                                              # pages past a line
 sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
 sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --home --executor api --apply                                    # the home page: group the domains
+sb regroup --home --scan                                                    # is the home page past its line
 sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
 **在 `--executor host` 下**（插件的缺省模式），`sb regroup` 像别的作业一样把方案和复核交给宿主的子代理：每个运行用
 `sb job submit` 交回答案，再跑 `sb regroup --job <id> [--apply]`。这条路能做 `section`（分节装得下的支柱页、领域的地图页）
-和 `keep`。拆柱（`split_pillars`）和拆新领域要在同一次运行里过组名气味检，交接答不了：所以分节装不下的页（多于 400 项），
-运行在写方案之前就被拒；在 host 下用 `--plan` 给的拆柱方案、用 `--job` 续跑的拆柱作业，也照同样的话拒。这样的页，
+和 `keep`（首页也是）。拆柱（`split_pillars`）和拆新领域要在同一次运行里过组名气味检，交接答不了：所以分节装不下的页（多于 400 项），
+运行在写方案之前就被拒；在 host 下用 `--plan` 给的拆柱方案、用 `--job` 续跑的拆柱作业，也照同样的话拒（分过节、多于 150 张的支柱可拆但不必拆，host 下照常运行，只拒拆柱的答案）。这样的页，
 在配置文件（`$SECONDBRAIN_CONFIG`，没设时 `~/.config/secondbrain/config.toml`）里设 `[executor.reviewer]`，
 用和 `[executor.producer]` 不同家族的模型，再用 `--executor api` 跑；`[explain.reviewer]`、`[export.reviewer]`
 设了的话，`sb regroup` 先用它们（[configuration.zh-CN.md](configuration.zh-CN.md#regroup)）。
 
-程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节；分过节的页上，不在任何节里的卡列成一个叫“（未分节）”的节，拆柱时也能整节点它），以及 Louvain 提示分组。模型给一个决定：`section`（页内小标题：支柱页的分节、领域页的支柱组，只改分类文件）；`split_pillars` 或 `new_domain`（只在分节装不下这一页时，即多于 15 × 40 × 0.8 = 480 项（真实的分节不会个个满），且不超过 400 项的安全线：过了安全线，分得再好也会被切开；原有分节跟着卡走；执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 10 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节，分节也装不下就 `keep`，理由记下）；`keep`（理由加 `revisit_when`）。答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么。
+程序先冻结证据：页有多大、过了哪条线，领域的问题和各支柱，这个支柱的 `why`，全部成员卡（本域卡加跨领域指针卡的标题、本质和现在所在的分节；分过节的页上，不在任何节里的卡列成一个叫“（未分节）”的节，拆柱时也能整节点它），以及 Louvain 提示分组；可拆的页还带上各节之间的关系密度和两三个整节切法候选（`cohesion`）。模型给一个决定：
+
+- `section`：页内小标题（支柱页的分节、领域页的支柱组），只改分类文件；
+- `split_pillars`：**按内容**拆成兄弟支柱。分过节、多于 150 张卡的支柱页可以拆（`pagelines.PILLAR_SPLIT_FROM`；页过 `pillar_cards` 这条线，`split_allowed` 为真），分节装不下这一页时也可以拆（多于 15 × 40 × 0.8 = 480 项，真实的分节不会个个满，且不超过 400 项的安全线：过了安全线，分得再好也会被切开）。没分节的先分节。原有分节跟着卡走。每个新支柱写明为什么这几节在一起（`together`），以及和兄弟在内容上有什么不同、点名至少一个兄弟（`apart`；只说“太大、太长”的退回）；每个新支柱 30 到 180 张（`PILLAR_MIN`、`PILLAR_OVERSHOOT`；150 到 180 张的要在 `argument` 里点名它并写为什么不再拆；更小的只在它是整节、又和本页别处都不相连时可以）；切法要过**密度比检**：每个新支柱内部的关系密度，至少是它对任何兄弟的密度的 3 倍（`SPLIT_COHESION_RATIO`；每百对卡的关系数，`secondbrain.cohesion`），本页每张卡平均不到 0.5 条关系时只报不拦。程序候选只是提示：只靠关系复现不了按内容的切法，所以由模型判、另一家审。几节是同一件事的几段（一段长证明、一个流程的前后步）就不拆：审核说“内容一体”时，程序把卡留在一个支柱里、作本页的节，并记一条 keep，不再让模型重答；
+- `new_domain`：照旧只在分节装不下这一页时。拆柱或拆新领域执行前先过**组名气味检**：另一家模型只拿到新名字和一句说明，把抽样的卡分进去，每个名字 10 张或全部；低于 `[regroup] smell_pass`（0.8）就改成页内分节（或本页原有的节，按组排），分节也装不下就 `keep`，理由记下；
+- `keep`：理由加 `revisit_when`。
+
+答案经程序核（不许“其他”类名字、每个成员恰好一处、结果页不过线、不跳档、节按学习顺序：有两条以上关系说某节建立在后面一节之上、反方向没有，就把它挪到那一节后面，记进 `program_fixes`）、复核后经 `placement` 单事务落地，`placement_log.jsonl` 记下结构改了什么（拆柱时还记每个新支柱的 `together`、`apart`、密度，以及切法的密度比）。
+
+**首页**按目录（catalog）里的每个 track 一个小标题列领域。一个 track 多于 9 个地图（`HOME_TRACK_ITEMS`）时首页过线（`track_items`；`sb status` 列出它并给 `sb regroup --home`）。`sb regroup --home` 把每个领域（地图名、问题、卡数、前 8 个支柱）交给模型，模型答 `section`（3 到 9 组，每组一个名字和一句为什么，每个领域恰好一次，同一地图的领域在同一组）或 `keep`。`section` 只改写目录的 `tracks`（与旧 track 同名的组沿用旧 id，否则 `t1`……），目录别的部分不动，和 `HOME.md` 在同一事务里写。以库里的目录为准：建库用的目录文件（`sb init --catalog`）不会跟着改。
 
 ### 手动挪卡：`sb repillar`
 

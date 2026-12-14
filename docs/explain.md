@@ -62,15 +62,18 @@ apply via `placement`), from the cheapest remedy up:
 sb regroup --scan                                              # pages past a line
 sb regroup --pillar <pillar> [--domain <domain>] --executor api --apply   # a pillar page
 sb regroup --map --domain <domain> --executor api --apply                  # a map's root page (its pillars)
+sb regroup --home --executor api --apply                                    # the home page: group the domains
+sb regroup --home --scan                                                    # is the home page past its line
 sb regroup --retire [--domain <domain>] --apply                            # empty sections, groups, pillars; no model
 ```
 
 **Under `--executor host`** (the plugin's default), `sb regroup` hands the plan and its review to the host's
 sub-agents like any job: answer each run with `sb job submit`, then `sb regroup --job <id> [--apply]`. That serves
-`section` (a pillar page sections can hold, a map's root page) and `keep`. A split (`split_pillars`) or a new domain
-needs the name smell check inside the run, which a hand-off cannot answer. So on a page past what sections hold (more
-than 400 items) the run is refused before any plan is written, and a split given with `--plan` or continued with
-`--job` under host is refused the same way. For those pages, set `[executor.reviewer]` in the config file
+`section` (a pillar page sections can hold, a map's root page, the home page) and `keep`. A split (`split_pillars`)
+or a new domain needs the name smell check inside the run, which a hand-off cannot answer. So on a page past what
+sections hold (more than 400 items) the run is refused before any plan is written, and a split given with `--plan`
+or continued with `--job` under host is refused the same way. On a sectioned pillar past 150 cards a split is open
+but not needed, so a host run goes ahead and only a split answer is refused. For those pages, set `[executor.reviewer]` in the config file
 (`$SECONDBRAIN_CONFIG`, else `~/.config/secondbrain/config.toml`) to a model of another family than
 `[executor.producer]`, and run with `--executor api`; `sb regroup` reads `[explain.reviewer]`, then
 `[export.reviewer]`, first when they are set ([configuration.md](configuration.md#regroup)).
@@ -80,16 +83,40 @@ pillar's `why`, all member cards (home cards plus cross-domain pointers, title, 
 Louvain hint groups. The model answers one decision:
 
 - `section`: headings on the page (a pillar's sections, a map's pillar groups), written to the taxonomy file only;
-- `split_pillars` or `new_domain`: only when sections cannot hold the page (more than 15 × 40 × 0.8 = 480 items, real sections not being all full, and never more than the 400-item safety line, past which a page is cut however it is sectioned); each current
-  section follows its cards. Before either runs, the **name smell check**: another model family gets only the new
-  names and their one-line why and files a sample of the cards under them (10 per name, or all); below
-  `[regroup] smell_pass` (0.8) the groups become sections of the page instead, or `keep` when sections cannot hold
-  them, with the reason recorded;
+- `split_pillars`: sibling pillars **by content**. Open on a sectioned pillar page of more than 150 cards
+  (`pagelines.PILLAR_SPLIT_FROM`; the page is listed past the `pillar_cards` line, and `split_allowed` is true), or
+  when sections cannot hold the page (more than 15 × 40 × 0.8 = 480 items, real sections not being all full, and
+  never more than the 400-item safety line, past which a page is cut however it is sectioned). A pillar past 150
+  cards without sections is sectioned first. Each current section follows its cards. Each new pillar says why its
+  sections belong together (`together`) and how its content differs from its siblings, naming one (`apart`; an
+  `apart` that only speaks of size is sent back); it holds 30 to 180 cards (`PILLAR_MIN`, `PILLAR_OVERSHOOT`; one of
+  150 to 180 is named in the argument with why it stays whole; a smaller one only when it is whole sections with no
+  relation to the rest of the page); and the cut passes the **cohesion check**: inside each new pillar its cards
+  link at least 3 times as densely as towards any sibling (`SPLIT_COHESION_RATIO`; relations per hundred pairs of
+  cards, `secondbrain.cohesion`), reported only when the page has fewer than 0.5 relations per card. The packet gives
+  the model the sections' densities and two or three cuts along whole sections as hints (`cohesion`); relations
+  alone do not find the cut by content, so the model decides and another family reviews. A pillar whose sections are
+  parts of one thing (one long proof, the steps of one process) is not split: when the review says so ("one piece"),
+  the program keeps the cards in one pillar as sections of the page, with a keep record, and asks no repair;
+- `new_domain`: only when sections cannot hold the page, as before. Before a split or a new domain runs, the **name
+  smell check**: another model family gets only the new names and their one-line why and files a sample of the
+  cards under them (10 per name, or all); below `[regroup] smell_pass` (0.8) the groups become sections of the page
+  instead (or the page's own sections, listed group by group), or `keep` when sections cannot hold them, with the
+  reason recorded;
 - `keep`: with a reason and `revisit_when`.
 
 The answer is validated (no catch-all names, every member placed once, the resulting pages within their lines, no
-skipped step), reviewed, and applied atomically via `placement`; `placement_log.jsonl` records what the structure
-change did.
+skipped step, sections in learning order: a section two or more relations say builds on a later one moves behind
+it, listed in `program_fixes`), reviewed, and applied atomically via `placement`; `placement_log.jsonl` records what
+the structure change did (for a split, each new pillar's `together`, `apart` and densities, and the cut's cohesion).
+
+**The home page** lists the domains under one heading per track of the catalog. A track of more than 9 maps
+(`HOME_TRACK_ITEMS`) puts the home page past its line (`track_items`; `sb status` lists it with `sb regroup --home`).
+`sb regroup --home` sends each domain (map, question, cards, first eight pillars) to the model, which answers
+`section`, 3 to 9 groups with a name and a why, every domain exactly once and the domains of one map together, or
+`keep`. A `section` rewrites the catalog's `tracks` (a group keeps the id of a track of the same title, else `t1` …)
+and nothing else of the catalog, in one transaction with `HOME.md`. The catalog the vault holds is the one that
+counts: a catalog file a vault was created from (`sb init --catalog`) is not updated.
 
 ### Carrying out a manual split: `sb repillar`
 

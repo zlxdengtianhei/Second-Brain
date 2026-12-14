@@ -589,6 +589,61 @@ FORBIDDEN_PILLAR_SUBSTRINGS = ('其他', '其它', '杂项')
 #: The name a regroup packet gives the members of a sectioned pillar page in no section (``regroup.UNSECTIONED``).
 UNSECTIONED_IN_PACKET = {'zh': '（未分节）', 'en': '(in no section)'}
 
+#: The most characters of a split's reasons (``together``, ``apart`` of each new pillar), and the fewest: a sentence
+#: or two, as a reader reads them on the map page. By the language the answer is written in.
+SPLIT_REASON_CHARS = {'zh': {'together': (8, 120), 'apart': (8, 160)},
+                      'en': {'together': (20, 360), 'apart': (20, 480)}}
+#: Words that speak of a pillar's size, not of its content (a signal, not a judgement: an ``apart`` made of these, the
+#: pillar names and :data:`SPLIT_FILLER_WORDS` alone is sent back once). Longest first within a language.
+SPLIT_SIZE_WORDS = {
+    'zh': ('拆开更方便', '拆开方便', '便于拆分', '方便拆分', '卡片太多', '卡太多', '页面太长', '页太长', '篇幅', '张数',
+           '卡数', '数量', '规模', '体量', '容量', '上限', '太多', '过多', '太长', '过长', '太大', '过大', '超过',
+           '超出', '太满', '较多', '较长', '较大'),
+    'en': ('number of cards', 'card count', 'easier to split', 'easier to read', 'easier to browse', 'too many',
+           'too long', 'too large', 'too big', 'too much', 'capacity', 'length', 'limit', 'large', 'long', 'many',
+           'size', 'big', 'count', 'number'),
+}
+#: Words that carry no content difference of their own in an ``apart`` (connectives, "pillar", "split", "cards").
+SPLIT_FILLER_WORDS = {
+    'zh': ('本支柱', '兄弟支柱', '支柱', '本柱', '兄弟', '因为', '所以', '为了', '由于', '因此', '拆分', '拆开', '拆成',
+           '分开', '分成', '单独', '独立', '卡片', '页面', '内容', '部分', '阅读', '浏览', '查找', '方便', '可以',
+           '需要', '应该', '没有', '一个', '两个', '这些', '那些', '这个', '那个', '所有', '全部', '其中', '以及',
+           '和', '与', '及', '或', '是', '的', '了', '在', '把', '被', '而', '则', '也', '都', '就', '会', '能', '太',
+           '很', '更', '较', '讲', '卡', '张', '页', '两', '个', '这', '那', '其', '它', '之', '中', '里', '后', '前',
+           '不', '只', '各', '另', '本', '为', '让', '使', '从', '对', '于', '要', '有', '多', '少', '大', '长'),
+    'en': ('the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'from', 'with', 'by', 'is', 'are', 'be',
+           'it', 'its', 'this', 'that', 'these', 'those', 'than', 'so', 'as', 'because', 'since', 'which', 'one',
+           'two', 'other', 'each', 'own', 'pillar', 'pillars', 'sibling', 'siblings', 'split', 'separate',
+           'separately', 'apart', 'card', 'cards', 'page', 'pages', 'content', 'part', 'parts', 'covers', 'cover',
+           'here', 'there', 'more', 'less', 'not', 'into', 'would', 'should', 'can', 'could', 'make', 'makes',
+           'keep', 'keeps', 'read', 'reader', 'readers', 'find', 'whole', 'rest', 'about'),
+}
+#: The fewest characters (zh) or words (en) of an ``apart`` left once names, size and filler words are taken out.
+SPLIT_CONTENT_LEFT = {'zh': 4, 'en': 2}
+#: What a reviewer writes in its reason when the new pillars of a split are parts of one subject (a long proof, the
+#: steps of one process): the split falls back to sections of the page and a keep record (`sb regroup`).
+ONE_PIECE_MARKERS = ('内容一体', 'one piece')
+
+
+def apart_without_content(text: str, names, language: str | None = None) -> bool:
+    """True when ``text`` (an ``apart`` of a split) says nothing about content once the pillar ``names``,
+    :data:`SPLIT_SIZE_WORDS` and :data:`SPLIT_FILLER_WORDS` are taken out: what is left is shorter than
+    :data:`SPLIT_CONTENT_LEFT`. Both languages' word lists are applied (an answer may mix them)."""
+    import re
+    rest = ' ' + (text or '').lower() + ' '
+    for name in sorted({n for n in names if n}, key=len, reverse=True):
+        rest = rest.replace(name.lower(), ' ')
+    for word in sorted(SPLIT_SIZE_WORDS['zh'] + SPLIT_FILLER_WORDS['zh'], key=len, reverse=True):
+        rest = rest.replace(word, ' ')
+    english = set(SPLIT_SIZE_WORDS['en']) | set(SPLIT_FILLER_WORDS['en'])
+    for phrase in sorted((w for w in english if ' ' in w), key=len, reverse=True):
+        rest = rest.replace(phrase, ' ')
+    words = [w for w in re.findall(r'[a-z][a-z0-9+#.-]*', rest) if w.strip('.-') not in english]
+    cjk = re.findall(r'[\u3400-\u9fff]', rest)
+    if language == 'en' or (language != 'zh' and not cjk):
+        return len([w for w in words if len(w) > 1]) + len(cjk) // 2 < SPLIT_CONTENT_LEFT['en']
+    return len(cjk) + 2 * len([w for w in words if len(w) > 1]) < SPLIT_CONTENT_LEFT['zh']
+
 
 #: Words :func:`secondbrain.textnorm.near_same` leaves out before it compares two texts: pointers ("this"), question
 #: words ("how") and function words, so that two questions are compared on what they ask about. Longest first.

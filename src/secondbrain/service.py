@@ -54,7 +54,7 @@ class Service:
             else:  # what `sb refresh` reports about the maps (counts only; it lists each one)
                 map_issues = Counter(i['code'] for i in build_mocs(s).issues)
         from .pipelines.ingest import open_conflicts
-        from .pagelines import GROUP_ITEMS, HEADINGS, MAP_UNGROUPED_ITEMS, UNGROUPED_ITEMS, hints
+        from .pagelines import GROUP_ITEMS, HEADINGS, MAP_UNGROUPED_ITEMS, PILLAR_SPLIT_FROM, UNGROUPED_ITEMS, hints
         from . import bridges
         conflicts = open_conflicts(self.root, s)
         waiting = self.needs_review()
@@ -75,10 +75,12 @@ class Service:
                           'balance': page_hints['balance']},
                 **({'pages_hint': f'map pages past a line (unheaded pillar page > {UNGROUPED_ITEMS} items or map page > '
                                   f'{MAP_UNGROUPED_ITEMS} pillars, > {HEADINGS} '
-                                  f'headings, or a heading over > {GROUP_ITEMS} items): `sb regroup --apply` sections '
-                                  'the page first, and splits a pillar or carves a new domain only when sections '
-                                  'cannot hold it and the new names pass the smell check; or it records keep with '
-                                  'when to look again'}
+                                  f'headings, a heading over > {GROUP_ITEMS} items, or a pillar of > '
+                                  f'{PILLAR_SPLIT_FROM} cards): `sb regroup --apply` sections the page first, and '
+                                  'splits a pillar by content (each new pillar says why it is apart from its siblings) '
+                                  'or carves a new domain only when the content is two subjects or sections cannot '
+                                  'hold it, and the new names pass the smell check; or it records keep with when to '
+                                  'look again. The home page past its line: `sb regroup --home`'}
                    if page_hints['over_line'] else {}),
                 **({'retire_hint': 'empty sections, pillar groups or pillars: `sb regroup --retire --apply` '
                                    'removes them'} if page_hints['retire'] else {}),

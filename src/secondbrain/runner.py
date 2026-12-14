@@ -68,6 +68,9 @@ class KindSpec:
     #: ``(packet, candidate, review)``: the review covers the candidate as the kind's apply reads it, checked when the
     #: review is taken, so a review that is taken can be read
     review_check: Callable[[dict, dict, dict], object]
+    #: ``(packet, candidate, review) -> bool``: a review that revises which the kind's apply settles itself, with no
+    #: repair round (a regroup split the review calls one piece becomes sections and a keep record)
+    settles: Callable[[dict, dict, dict], bool] | None = None
 
 
 def _spec(kind: str) -> KindSpec:
@@ -94,7 +97,7 @@ def _spec(kind: str) -> KindSpec:
     if kind == 'regroup':
         from . import regroup as m
         return KindSpec('regroup.md', 'review_regroup.md', m.SCHEMA, m.REVIEW_SCHEMA,
-                        m.validate, m.apply_reviewed, m.check_review)
+                        m.validate, m.apply_reviewed, m.check_review, m.settles)
     raise ValueError(f'This job kind has no model steps: {kind}')
 
 
@@ -314,6 +317,8 @@ def _run_locked(root: Path, job_id: str, *, producer: Executor, reviewer: Execut
     with jobs.reading('review', (None, 'reviewer')):  # the round's one review
         review = jobs.require_independent_review(root, state)
         rejected = [x for x in review.get('items', []) if isinstance(x, dict) and x.get('decision') == 'revise']
+        if rejected and spec.settles is not None and spec.settles(packet, candidate, review):
+            rejected = []  # the kind's apply settles this revise itself: no repair round, nothing more to ask
     if stop_after_review:
         return state
     if rejected and state['kind'] == 'classification':

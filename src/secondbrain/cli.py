@@ -167,11 +167,14 @@ def parser():
     explain.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
     explain.add_argument('--prepare-only', action='store_true', help='Freeze the tree; no model call')
     regroup = sub.add_parser('regroup', help='Closed-loop regrouping of a map page past its lines: section it, or '
-                             'split the pillar / carve a new domain when sections cannot hold it (after the name '
-                             'smell check), or keep; batch-plan with a model or --plan, apply atomically via placement')
+                             'split the pillar by content (past the pillar-cards line, with reasons) / carve a new '
+                             'domain when sections cannot hold it (after the name smell check), or keep; group the '
+                             'home page with --home; batch-plan with a model or --plan, apply atomically via placement')
     regroup.add_argument('--pillar', help='The pillar whose page to regroup (omit to pick the worst page past a line)')
     regroup.add_argument('--domain', help='Its domain (when the pillar name is in several, or to filter --scan)')
     regroup.add_argument('--map', action='store_true', help="Regroup the domain's map root page (its pillars)")
+    regroup.add_argument('--home', action='store_true',
+                         help='Regroup the home page: group the domains into tracks (with --scan: is it past its line)')
     regroup.add_argument('--scan', action='store_true', help='List the map pages past a line, worst first')
     regroup.add_argument('--retire', action='store_true',
                          help='Remove empty sections, pillar groups and pillars (no model); preview unless --apply')
@@ -302,7 +305,8 @@ def _regroup(args, root: Path) -> dict:
     from .executors.factory import build
     from .vault import read_snapshot
     if args.scan:
-        rows = regroup.scan(read_snapshot(root), domain=args.domain)
+        rows = (regroup.scan_home(read_snapshot(root)) if args.home
+                else regroup.scan(read_snapshot(root), domain=args.domain))
         return {'status': 'scanned', 'over_line': rows, 'count': len(rows)}
     if args.retire:
         return regroup.retire(root, domain=args.domain, apply_changes=args.apply)
@@ -319,11 +323,11 @@ def _regroup(args, root: Path) -> dict:
         smell = None
         if plan_spec.get('decision') in regroup.SMELL_DECISIONS:
             smell = models()[1]  # the name smell check: the reviewer, another family than the writer
-        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, plan_spec=plan_spec,
-                           smell=smell, apply_changes=args.apply)
+        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, home=args.home,
+                           plan_spec=plan_spec, smell=smell, apply_changes=args.apply)
     if args.prepare_only:
         job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
-                                             map_page=args.map)['job_id']
+                                             map_page=args.map, home=args.home)['job_id']
         return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
     if args.job and jobs.load(root, args.job).get('candidate'):
         smell = None
@@ -333,7 +337,7 @@ def _regroup(args, root: Path) -> dict:
                              smell_executor=smell)
     producer, review = models()
     return regroup.run(
-        root, domain=args.domain, pillar=args.pillar, map_page=args.map, producer=producer,
+        root, domain=args.domain, pillar=args.pillar, map_page=args.map, home=args.home, producer=producer,
         reviewer=None if args.no_review else review, smell=review,
         apply_changes=args.apply, require_review=not args.no_review,
     )

@@ -15,7 +15,13 @@ Check that:
   cross-domain pointers) coherently. A split only has to leave each new pillar within `input.page.lines.grouped_capacity`
   items: a section of a new pillar still past `group_items` is sectioned in a later round of its own (the cheaper
   step), so do not send a split back for that; judge whether the cut between the new pillars is right.
+  Each new pillar's `apart` must say how its content differs from its sibling pillars (what question it answers, by
+  what method, at which level), not "it was too large, so it was split". When it cannot, or when the new pillars are
+  parts of one thing (one long proof, the steps of one process), answer `revise` with a reason that says
+  "one piece" (in a Chinese vault "内容一体"): the program then keeps the cards in one pillar and sections it.
 - For `new_domain`, the carved-out cards genuinely form a subject that can be learned on its own.
 - For `keep`, the argument is grounded in the member cards and `revisit_when` names concrete future evidence.
+- On the home page (`input.page.kind` is `home`), each group names a kind of subject a reader recognises, its domains
+  belong to it, and two groups can be told apart.
 
 Return `{"items": [{"id": "regroup", "decision": "accept" | "revise", "reason": "..."}]}`.

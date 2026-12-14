@@ -526,6 +526,32 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     return Projection(files, {'cards': len(snapshot.cards), 'domains': len(catalog['domains']), 'directories': directory_counts}, issues)
 
 
+def home_page(snapshot):
+    """What the home page lists, as :mod:`secondbrain.pagelines` measures it: one group per track of the catalog,
+    named by its title, its items the maps it lists (a map shared by several domains once, in the first track that
+    names one of them, as :func:`entry_projection` writes it). ``None`` without a catalog with domains."""
+    from .pagelines import Group, PageSpec
+    catalog = snapshot.catalog if isinstance(snapshot.catalog, dict) else {}
+    domains = catalog.get('domains') or {}
+    if not domains:
+        return None
+    seen, groups = set(), []
+    for track in catalog.get('tracks') or []:
+        if not isinstance(track, dict):
+            continue
+        titles = []
+        for d in track.get('domains') or []:
+            title = (domains.get(d) or {}).get('moc') if isinstance(domains.get(d), dict) else None
+            if title and title not in seen:
+                seen.add(title)
+                titles.append(title)
+        groups.append(Group(str(track.get('title') or track.get('id') or ''), tuple(titles), 'track'))
+    from . import layout as layouts
+    lay = getattr(snapshot, 'layout', None) or (layouts.of(snapshot.root) if snapshot.root is not None
+                                                else layouts.VaultLayout())
+    return PageSpec('home', '', lay.home, tuple(domains), None, tuple(groups))
+
+
 def _layout(snapshot):
     from . import layout as layouts
     return getattr(snapshot, 'layout', None) or layouts.of(snapshot.root)

@@ -5,21 +5,30 @@ The lines are on the page (:mod:`secondbrain.pagelines`), so the scan looks at p
 2. Send its members and the page's reading in **one batch** to a model, which answers one decision:
    - ``section``: group the page under headings (a pillar's sections, a map's pillar groups); only the taxonomy
      changes, no card file;
-   - ``split_pillars``: sibling pillars, when sections cannot hold the page (more than
-     :func:`secondbrain.pagelines.grouped_capacity` items); sections follow their cards, and each new pillar must be
-     a page sections can hold (past a line, the next scan sections it: the cheaper step finishes the job);
+   - ``split_pillars``: sibling pillars by content, on a sectioned pillar of more than
+     :data:`secondbrain.pagelines.PILLAR_SPLIT_FROM` cards (:func:`secondbrain.pagelines.split_allowed`) or when
+     sections cannot hold the page (more than :func:`secondbrain.pagelines.grouped_capacity` items); sections follow
+     their cards, each new pillar says why its sections belong together (``together``) and how it differs from a
+     sibling it names (``apart``), holds :data:`~secondbrain.pagelines.PILLAR_MIN` to
+     :data:`~secondbrain.pagelines.PILLAR_OVERSHOOT` cards, and the cut passes the cohesion check
+     (:mod:`secondbrain.cohesion`, whose candidate cuts the packet carries as hints);
    - ``new_domain``: carve members out into a new domain (same condition);
    - ``keep``: with a reason and ``revisit_when``.
 3. Validate mechanically (no catch-all names, every member placed once, a sectioned page within its lines, new
-   pillars within what sections can hold, and no skipped step: a split or new domain where sections could hold the
-   page is refused);
+   pillars within what sections can hold, the reasons and checks of a split, sections in learning order, and no
+   skipped step: a split where sections could hold the page and it is not open to a split by content, or a new
+   domain where sections could hold it, is refused);
 4. For a split or a new domain, the **name smell check**: another model family gets only the new names and their
    one-line why and files a sample of member cards under them (closed card sort); below
    ``[regroup] smell_pass`` the names are not clear enough to click on, so the groups become sections of the page
    instead (or keep, when sections cannot hold it), with the reason recorded;
 5. After optional independent review, execute in **one atomic transaction** via :func:`secondbrain.placement.apply`
-   (I1-I7, pointers kept in step, ``placement_log.jsonl`` records the structure change).
-``retire`` (empty sections, pillar groups and pillars) needs no model: :func:`retire`.
+   (I1-I7, pointers kept in step, ``placement_log.jsonl`` records the structure change). A review that finds the
+   content of a split one piece (:func:`one_piece`) is settled by the program: the cards stay in one pillar, as
+   sections, with a keep record.
+``retire`` (empty sections, pillar groups and pillars) needs no model: :func:`retire`. The vault's home page
+(``--home``) is regrouped the same way: ``section`` groups the domains into the catalog's tracks, nothing else of the
+catalog changes.
 """
 from __future__ import annotations
 
@@ -31,7 +40,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import config, gates, jobs, labels, membership, pagelines, placement, topics
+from . import cohesion, config, gates, jobs, labels, membership, ordering, pagelines, placement, topics
 from . import pointers as pointer_store
 from .cards import essence_of
 from .repillar import NAME_MAX, _ordered
@@ -40,10 +49,14 @@ from .store import digest
 from .vault import read_snapshot
 
 KIND = 'regroup'
-METHOD = 'regroup/3'
+METHOD = 'regroup/4'
 DECISIONS = ('section', 'split_pillars', 'new_domain', 'keep')
-#: Decisions open on a map's root page (its items are pillars, so splitting cards is not one of them).
+#: Decisions open on a map's root page (its items are pillars, so splitting cards is not one of them), and on the
+#: vault's home page (its items are maps: ``section`` groups them into tracks).
 MAP_DECISIONS = ('section', 'keep')
+HOME_DECISIONS = ('section', 'keep')
+#: The page kind of the vault's home page (``sb regroup --home``).
+HOME = 'home'
 #: Decisions that add a level a reader must choose at: they pass the name smell check first.
 SMELL_DECISIONS = ('split_pillars', 'new_domain')
 #: Catch-all names that are rejected as pillar, section and group names (context-growth anti-catch-all rule).
@@ -68,6 +81,12 @@ _TARGET = {
         'from_sections': {'type': 'array', 'items': {'type': 'string'}},
     },
 }
+#: A new pillar of a split (or of a new domain) also says why its sections belong together (``together``) and how it
+#: differs from its siblings, naming one (``apart``): the reasons a reader is given for two pillars instead of one.
+#: Required of a split by :func:`validate` (not by the schema, so a missing one is refused with a message that says
+#: what to write).
+_PILLAR_TARGET = {**_TARGET, 'properties': {**_TARGET['properties'], 'together': {'type': 'string'},
+                                            'apart': {'type': 'string'}}}
 
 SCHEMA = {
     'type': 'object',
@@ -81,18 +100,19 @@ SCHEMA = {
         'sections': {'type': 'array', 'items': _TARGET},
         'groups': {
             'type': 'array',
-            'items': {
+            'items': {  # a map page groups pillars (``pillars``), the home page groups domains (``domains``)
                 'type': 'object',
-                'required': ['name', 'why', 'pillars'],
+                'required': ['name', 'why'],
                 'additionalProperties': False,
                 'properties': {
                     'name': {'type': 'string'},
                     'why': {'type': 'string'},
                     'pillars': {'type': 'array', 'items': {'type': 'string'}},
+                    'domains': {'type': 'array', 'items': {'type': 'string'}},
                 },
             },
         },
-        'pillars': {'type': 'array', 'items': _TARGET},
+        'pillars': {'type': 'array', 'items': _PILLAR_TARGET},
         'new_domain': {
             'type': 'object',
             'required': ['slug', 'moc', 'question', 'pillars'],
@@ -102,7 +122,7 @@ SCHEMA = {
                 'moc': {'type': 'string'},
                 'question': {'type': 'string'},
                 'track': {'type': 'string'},
-                'pillars': {'type': 'array', 'items': _TARGET},
+                'pillars': {'type': 'array', 'items': _PILLAR_TARGET},
                 'keep_in_source': {'type': 'array', 'items': {'type': 'string'}},
             },
         },
@@ -200,12 +220,22 @@ def _page(snapshot, pointer_rows, domain: str, pillar: str | None):
 
 
 def _reading(page) -> dict:
-    """What the model is told about the page: its size, the lines it is past, and whether sections could hold it."""
+    """What the model is told about the page: its size, the lines it is past, whether sections could hold it and
+    whether a split by content is open all the same (``split_allowed``)."""
+    if page.kind == HOME:
+        return {'kind': page.kind, 'path': page.path, 'items': page.items, 'headings': page.headings,
+                'largest_group': page.largest_group, 'over_line': pagelines.over_line(page),
+                'lines': {'track_items': pagelines.HOME_TRACK_ITEMS, 'groups_min': pagelines.HOME_GROUPS_MIN,
+                          'groups_max': pagelines.HOME_GROUPS_MAX}}
     return {'kind': page.kind, 'path': page.path, 'items': page.items, 'headings': page.headings,
             'largest_group': page.largest_group, 'over_line': pagelines.over_line(page),
             'sections_can_fit': page.items <= pagelines.grouped_capacity(),
+            'split_allowed': pagelines.split_allowed(page),
             'lines': {'ungrouped_items': pagelines.ungrouped_limit(page.kind), 'headings': pagelines.HEADINGS,
-                      'group_items': pagelines.GROUP_ITEMS, 'grouped_capacity': pagelines.grouped_capacity()}}
+                      'group_items': pagelines.GROUP_ITEMS, 'grouped_capacity': pagelines.grouped_capacity(),
+                      **({'pillar_split_from': pagelines.PILLAR_SPLIT_FROM, 'pillar_min': pagelines.PILLAR_MIN,
+                          'pillar_overshoot': pagelines.PILLAR_OVERSHOOT,
+                          'cohesion_ratio': pagelines.SPLIT_COHESION_RATIO} if page.kind == 'pillar' else {})}}
 
 
 def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> dict:
@@ -278,6 +308,21 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
         sections.append({'name': unsectioned, 'kind': 'unsectioned', 'size': loose,
                          'why': 'the members in no section (pointers included): a split places them too, e.g. '
                                 'whole with from_sections; not a name for a section or a pillar'})
+    extra = {}
+    if brief:  # the relations the checks of a split read (cohesion, section order), by index into members
+        index = {m['id']: i for i, m in enumerate(members_payload)}
+        extra['member_relations'] = [
+            [index[cid], r['type'], index[r['target']]]
+            for cid in index for r in (snapshot.cards[cid].fm.get('relations') or ())
+            if isinstance(r, dict) and isinstance(r.get('type'), str) and r.get('target') in index]
+    reading = head['page']
+    named = [(g.name, list(g.items)) for g in page.groups if g.kind in ('section', 'topic') and g.items]
+    if len(named) >= 2 and (reading['split_allowed'] or not reading['sections_can_fit']):
+        rels = _relations({'members': members_payload, **extra})
+        extra['cohesion'] = cohesion.candidates(
+            named, [m['id'] for m in members_payload if m.get('section') == unsectioned],
+            cohesion.pairs_of((a, b) for a, _t, b in rels),
+            cap=pagelines.PILLAR_SPLIT_FROM, min_size=pagelines.PILLAR_MIN)
     return {
         **head,
         'pillar': {'name': pillar, 'why': why, 'total_members': len(members_payload),
@@ -294,24 +339,77 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
                        for i, g in enumerate(groups, 1)],
             'scattered': list(scattered),
         },
+        **extra,
     }
 
 
-def packet_of(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> dict:
-    return {'kind': KIND, 'method_version': METHOD, 'language': _language(snapshot),
-            **evidence(snapshot, domain, pillar, pointer_rows)}
+def _relations(packet: dict) -> list[tuple[str, str, str]]:
+    """``[(source, type, target)]`` among the members of a pillar page packet: from each member's ``relations``, or
+    from ``member_relations`` (by index) in a brief packet."""
+    members = packet.get('members') or []
+    if 'member_relations' in packet:
+        ids = [m['id'] for m in members]
+        return [(ids[i], t, ids[j]) for i, t, j in packet['member_relations']
+                if isinstance(i, int) and isinstance(j, int) and 0 <= i < len(ids) and 0 <= j < len(ids)]
+    return [(m['id'], r['type'], r['target']) for m in members for r in m.get('relations') or ()
+            if isinstance(r, dict) and isinstance(r.get('type'), str) and isinstance(r.get('target'), str)]
+
+
+def home_evidence(snapshot, pointer_rows=None) -> dict:
+    """The packet of the vault's home page: each domain (id, map, question, cards, its first pillars, its track now)
+    and the tracks now; a ``section`` answer groups the domains into new tracks."""
+    from .projections import home_page
+    page = home_page(snapshot)
+    if page is None:
+        raise ValueError('the catalog has no domains: no home page to regroup')
+    catalog = snapshot.catalog or {}
+    track_of = {}
+    for t in catalog.get('tracks') or []:
+        for d in t.get('domains') or []:
+            track_of.setdefault(d, t.get('id'))
+    out = []
+    for d, meta in (catalog.get('domains') or {}).items():
+        meta = meta if isinstance(meta, dict) else {}
+        tax = snapshot.taxonomies.get(meta.get('moc')) or {}
+        pillars = [p['name'] for p in tax.get('pillars') or [] if isinstance(p, dict) and isinstance(p.get('name'), str)]
+        out.append({'id': d, 'title': meta.get('moc') or d, 'question': meta.get('question', ''),
+                    'members': len({m.card_id for m in membership.members(snapshot, pointer_rows, domain=d)}),
+                    'pillars': pillars[:8], **({'more_pillars': len(pillars) - 8} if len(pillars) > 8 else {}),
+                    'track': track_of.get(d)})
+    return {'page': _reading(page), 'domains': out,
+            'tracks': [{'id': t.get('id'), 'title': t.get('title'), 'domains': list(t.get('domains') or [])}
+                       for t in catalog.get('tracks') or [] if isinstance(t, dict)]}
+
+
+def packet_of(snapshot, domain: str | None, pillar: str | None, pointer_rows=None, *, home: bool = False) -> dict:
+    body = home_evidence(snapshot, pointer_rows) if home else evidence(snapshot, domain, pillar, pointer_rows)
+    return {'kind': KIND, 'method_version': METHOD, 'language': _language(snapshot), **body}
+
+
+def scan_home(snapshot) -> list[dict]:
+    """The home page when a track of it lists more maps than :data:`secondbrain.pagelines.HOME_TRACK_ITEMS`:
+    ``[{path, kind: 'home', items, headings, largest_group, lines, ...}]`` (empty when within its line)."""
+    from .projections import home_page
+    page = home_page(snapshot)
+    return [] if page is None else pagelines.over([page])
 
 
 def job_id_of(packet: dict) -> str:
     return 'regroup-' + digest(jobs.encoded(packet))[:16]
 
 
-def prepare(root: Path, *, domain: str | None = None, pillar: str | None = None, map_page: bool = False) -> dict:
+def prepare(root: Path, *, domain: str | None = None, pillar: str | None = None, map_page: bool = False,
+            home: bool = False) -> dict:
     """Freeze one page's evidence packet into a regroup job: the named pillar page (or the map root page with
-    ``map_page``), else the worst page past a line (in ``domain`` when given)."""
+    ``map_page``, the vault's home page with ``home``), else the worst page past a line (in ``domain`` when given)."""
     root = Path(root)
     snapshot = read_snapshot(root)
     ptrs = pointer_store.load(root)
+    if home:
+        if pillar is not None or map_page:
+            raise ValueError('--home regroups the home page: give no --pillar or --map')
+        packet = packet_of(snapshot, None, None, ptrs, home=True)
+        return jobs.create(root, job_id_of(packet), KIND, packet)
     if pillar is None and not map_page:
         rows = scan(snapshot, ptrs, domain=domain)
         if not rows:
@@ -455,7 +553,7 @@ def _section_whys(packet: dict) -> dict:
 
 
 def _lines_problem(page: pagelines.PageSpec, where: str) -> str | None:
-    lines = pagelines.over_line(page)
+    lines = pagelines.over_line(page, split=False)  # sections do not answer pillar_cards: only a split does
     if not lines:
         return None
     shown = '; '.join((f"{x['line']} {x['value']} > {x['limit']}" + (f" ({x['group']})" if x.get('group') else ''))
@@ -486,6 +584,194 @@ def _blank(value) -> bool:
     return False
 
 
+class _Related:
+    """A member as :mod:`secondbrain.ordering` reads a card: its id and its relations (from the packet)."""
+
+    def __init__(self, cid, relations):
+        self.id = cid
+        self.fm = {'relations': relations}
+
+
+def _related(packet: dict) -> dict:
+    out: dict = {}
+    for a, t, b in _relations(packet):
+        out.setdefault(a, []).append({'type': t, 'target': b})
+    return {m['id']: _Related(m['id'], out.get(m['id'], [])) for m in packet.get('members') or ()}
+
+
+def _section_order(packet: dict, sections: list[tuple[str, list]]) -> tuple[list, list]:
+    """``sections`` (``[(name, ids)]``, as given) in the order :func:`secondbrain.ordering.check_order` keeps: a
+    section listed before one that two or more relations say it builds on, and none the other way, moves behind it.
+    ``(names, fixes)``."""
+    names = [n for n, _ in sections]
+    return ordering.check_order(names, ordering.section_constraints(sections, _related(packet)))
+
+
+def _mentions(text: str, name: str) -> bool:
+    """True when ``text`` names ``name`` (spaces and case aside)."""
+    norm = lambda x: ''.join((x or '').split()).lower()  # noqa: E731
+    return bool(name) and norm(name) in norm(text)
+
+
+def _whole_sections_apart(packet: dict, ids: list, pairs: set) -> bool:
+    """True when ``ids`` are the whole of one or more sections of the page and have no relation to its other
+    members: a small subject of its own, which may stand as a pillar below :data:`~secondbrain.pagelines.PILLAR_MIN`."""
+    wanted = set(ids)
+    by_section: dict = {}
+    for m in packet.get('members') or ():
+        by_section.setdefault(m.get('section'), set()).add(m['id'])
+    taken = {name for name, members in by_section.items() if members & wanted}
+    if None in taken or not all(by_section[name] <= wanted for name in taken):
+        return False
+    rest = {m['id'] for m in packet.get('members') or ()} - wanted
+    return cohesion.density(wanted, rest, pairs) == 0
+
+
+def _split_checks(packet: dict, candidate: dict, named: list, resolved: list, problems: list) -> list:
+    """The checks a split by content passes (design of ``sb regroup`` B, checks 2-6): each new pillar gives
+    ``together`` and an ``apart`` that names a sibling and says more than its size; each holds
+    :data:`~secondbrain.pagelines.PILLAR_MIN` to :data:`~secondbrain.pagelines.PILLAR_OVERSHOOT` cards (past
+    :data:`~secondbrain.pagelines.PILLAR_SPLIT_FROM` the argument names it and says why it stays whole); the cut passes
+    the cohesion check (:func:`secondbrain.cohesion.ratio`, only reported when the page's relations are sparse); the
+    sections each new pillar takes are put in learning order. Problems go to ``problems``; returns the program's
+    fixes (the order and a reported cohesion)."""
+    lang = packet.get('language') if packet.get('language') in labels.SPLIT_REASON_CHARS else 'en'
+    limits = labels.SPLIT_REASON_CHARS[lang]
+    names = [name for name, _ in resolved]
+    argument = candidate.get('argument') or ''
+    entries = [p for p in named if isinstance(p, dict)]
+    for i, (p, (name, ids)) in enumerate(zip(entries, resolved)):
+        where = f'pillars[{i}] ({name})'
+        siblings = [n for n in names if n != name]
+        for key, says in (('together', 'why its sections belong together: the one question they answer'),
+                          ('apart', 'how its content differs from its sibling pillars, naming at least one of '
+                                    f'{siblings[:4]} (what each asks, by what method, at which level)')):
+            text = p.get(key)
+            low, high = limits[key]
+            if not isinstance(text, str) or not text.strip():
+                problems.append(f'{where}: {key} is missing: say {says}')
+            elif not low <= len(text.strip()) <= high:
+                problems.append(f'{where}: {key} must be {low}-{high} characters (it has {len(text.strip())}): say {says}')
+        apart = p.get('apart') if isinstance(p.get('apart'), str) else ''
+        if apart.strip() and siblings and not any(_mentions(apart, n) for n in siblings):
+            problems.append(f'{where}: apart names no sibling pillar: say how it differs from one of {siblings[:4]}, '
+                            'by name')
+        elif apart.strip() and labels.apart_without_content(apart, names, lang):
+            problems.append(f'{where}: apart speaks only of size or of the split itself, not of content: say what '
+                            f'it covers that its siblings do not (a different question, method or level); a pillar '
+                            f'that is only too large is sectioned, not split')
+    rels = _relations(packet)
+    pairs = cohesion.pairs_of((a, b) for a, _t, b in rels)
+    for name, ids in resolved:
+        n = len(ids)
+        if n > pagelines.PILLAR_OVERSHOOT:
+            problems.append(f'new pillar {name!r} would hold {n} cards, more than {pagelines.PILLAR_OVERSHOOT}: cut it '
+                            'by content too, or answer section or keep when its content is one piece')
+        elif n > pagelines.PILLAR_SPLIT_FROM and not _mentions(argument, name):
+            problems.append(f'new pillar {name!r} would hold {n} cards, past {pagelines.PILLAR_SPLIT_FROM}: say in '
+                            f'argument, naming {name!r}, why it is not split further (its content is one piece)')
+        elif n < pagelines.PILLAR_MIN and not _whole_sections_apart(packet, ids, pairs):
+            problems.append(f'new pillar {name!r} would hold {n} cards, fewer than {pagelines.PILLAR_MIN}: put them '
+                            'with the sibling they belong to (only whole sections with no relation to the rest of the '
+                            'page stand alone this small)')
+    fixes = []
+    if problems:
+        return fixes
+    value = cohesion.ratio([ids for _, ids in resolved], pairs)
+    if value < pagelines.SPLIT_COHESION_RATIO:
+        shown = '; '.join(f"{name!r} inside {row['intra']} / towards a sibling {row['max_inter']}"
+                          for (name, _ids), row in zip(resolved, cohesion.report([ids for _, ids in resolved], pairs)))
+        if cohesion.sparse([m['id'] for m in packet.get('members') or ()], pairs):
+            fixes.append(f'cohesion {value:.2f} < {pagelines.SPLIT_COHESION_RATIO:g}, reported only: the page has too '
+                         f'few relations to judge a cut by ({shown})')
+        else:
+            problems.append(f'the cut runs through linked cards: cohesion {value:.2f} < '
+                            f'{pagelines.SPLIT_COHESION_RATIO:g} (relations per hundred pairs: {shown}); cut where the '
+                            'sections link least (see cohesion.candidates), or answer section or keep when the content '
+                            'is one piece')
+    for name, ids in resolved:
+        _order, moved = _section_order(packet, _carried(packet, ids))
+        fixes += [f'{name!r}: {line}' for line in moved]
+    return fixes
+
+
+def _validate_home(packet: dict, candidate: dict) -> dict:
+    """Validate a regroup plan for the vault's home page: ``section`` groups every domain into tracks (each domain
+    exactly once, the domains of one map in one group, :data:`~secondbrain.pagelines.HOME_GROUPS_MIN` to
+    :data:`~secondbrain.pagelines.HOME_GROUPS_MAX` groups of at most
+    :data:`~secondbrain.pagelines.HOME_TRACK_ITEMS` maps, no catch-all name), or ``keep``."""
+    problems: list[str] = []
+    decision = candidate.get('decision')
+    if decision not in HOME_DECISIONS:
+        problems.append(f'decision must be one of {list(HOME_DECISIONS)} for the home page')
+    argument = candidate.get('argument')
+    if not isinstance(argument, str) or len(argument.strip()) < 8:
+        problems.append('argument must be a clear non-empty explanation (>= 8 characters)')
+    for key in ('sections', 'pillars', 'new_domain', *(() if decision == 'section' else ('groups',))):
+        if key in candidate:
+            if _blank(candidate[key]):
+                del candidate[key]
+            else:
+                problems.append(f'{decision} on the home page must not include {key}')
+    if decision == 'keep':
+        revisit = candidate.get('revisit_when')
+        if not isinstance(revisit, str) or len(revisit.strip()) < 4:
+            problems.append('keep requires revisit_when describing what evidence triggers re-evaluation')
+    elif decision == 'section':
+        groups = candidate.get('groups')
+        if not isinstance(groups, list) or not groups:
+            problems.append('section on the home page needs a non-empty list of groups')
+            groups = []
+        domains = {d['id']: d for d in packet.get('domains') or ()}
+        low, high = pagelines.HOME_GROUPS_MIN, pagelines.HOME_GROUPS_MAX
+        if groups and not low <= len(groups) <= high:
+            problems.append(f'the home page needs {low}-{high} groups, not {len(groups)}')
+        seen: set = set()
+        assigned: list = []
+        group_of: dict = {}
+        for i, g in enumerate(groups):
+            if not isinstance(g, dict):
+                problems.append(f'groups[{i}] must be an object')
+                continue
+            name = (g.get('name') or '').strip()
+            _check_name(name, f'groups[{i}]', problems, seen)
+            if not isinstance(g.get('why'), str) or len(g['why'].strip()) < 4:
+                problems.append(f'groups[{i}] ({name}): why must say what the domains of this group share')
+            if g.get('pillars'):
+                problems.append(f'groups[{i}] ({name}): a home page group lists domains (domains), not pillars')
+            names = g.get('domains')
+            if not isinstance(names, list) or not names or not all(isinstance(x, str) for x in names):
+                problems.append(f'groups[{i}] ({name}): domains must be a non-empty list of domain ids')
+                continue
+            assigned.extend(names)
+            for d in names:
+                group_of.setdefault(d, i)
+            maps = {domains[d]['title'] for d in names if d in domains}
+            if len(maps) > pagelines.HOME_TRACK_ITEMS:
+                problems.append(f'groups[{i}] ({name}) lists {len(maps)} maps, more than '
+                                f'{pagelines.HOME_TRACK_ITEMS}: use more groups')
+        unknown = sorted(set(assigned) - set(domains))
+        if unknown:
+            problems.append(f'groups name domains the catalog does not have: {unknown[:8]}')
+        twice = sorted(d for d, n in Counter(assigned).items() if n > 1)
+        if twice:
+            problems.append(f'a domain is in more than one group: {twice[:8]}')
+        missing = sorted(set(domains) - set(assigned))
+        if groups and missing:
+            problems.append(f'every domain must be in a group exactly once; missing {len(missing)}: {missing[:30]}')
+        by_map: dict = {}
+        for d, meta in domains.items():
+            if d in group_of:
+                by_map.setdefault(meta['title'], set()).add(group_of[d])
+        split = sorted(title for title, where in by_map.items() if len(where) > 1)
+        if split:
+            problems.append(f'the domains of one map are listed once on the home page: put them in one group '
+                            f'({split[:4]})')
+    if problems:
+        raise AnswerError('The regroup plan for the home page was refused:\n- ' + '\n- '.join(problems))
+    return candidate
+
+
 def validate(packet: dict, candidate: dict) -> dict:
     """Validate a model's regroup plan against ``packet`` (raises :class:`AnswerError`)."""
     if not isinstance(candidate, dict):
@@ -493,6 +779,8 @@ def validate(packet: dict, candidate: dict) -> dict:
     problems: list[str] = []
     page = packet.get('page') or {}
     is_map = page.get('kind') == 'map'
+    if page.get('kind') == HOME:
+        return _validate_home(packet, candidate)
     allowed = MAP_DECISIONS if is_map else DECISIONS
     decision = candidate.get('decision')
     if decision not in allowed:
@@ -509,7 +797,12 @@ def validate(packet: dict, candidate: dict) -> dict:
             del candidate[key]
         else:
             problems.append(f'{decision} must not include {key}')
-    if decision in SMELL_DECISIONS and page.get('sections_can_fit'):
+    if decision == 'split_pillars' and page.get('sections_can_fit') and not page.get('split_allowed'):
+        problems.append(f'sections can hold this page ({page.get("items")} items <= '
+                        f'{page.get("lines", {}).get("grouped_capacity")}) and it is not open to a split by content '
+                        f'(a sectioned pillar page of more than {pagelines.PILLAR_SPLIT_FROM} cards): group it with '
+                        f'decision "section" first; {decision} adds a level a reader must choose at')
+    elif decision == 'new_domain' and page.get('sections_can_fit'):
         problems.append(f'sections can hold this page ({page.get("items")} items <= '
                         f'{page.get("lines", {}).get("grouped_capacity")}): group it with decision "section" first; '
                         f'{decision} adds a level a reader must choose at and comes only when sections cannot')
@@ -566,6 +859,12 @@ def validate(packet: dict, candidate: dict) -> dict:
             if msg:
                 problems.append(msg + ' (re-cut the sections; when sections cannot hold the page, answer keep, or a '
                                       'split when the page is past the grouped capacity)')
+        if resolved and not problems:  # the order a learner reads them in, as the relations say (check 6)
+            order, moved = _section_order(packet, resolved)
+            if moved:
+                by_name = {(s.get('name') or '').strip(): s for s in candidate['sections']}
+                candidate['sections'] = [by_name[n] for n in order]
+                candidate['program_fixes'] = list(candidate.get('program_fixes') or []) + moved
 
     elif decision == 'section' and is_map:
         groups = candidate.get('groups')
@@ -624,6 +923,10 @@ def validate(packet: dict, candidate: dict) -> dict:
                                         f'new pillar {name!r}')
                 if msg:
                     problems.append(msg)
+        if resolved and not problems:
+            fixes = _split_checks(packet, candidate, named, resolved, problems)
+            if fixes and not problems:
+                candidate['program_fixes'] = list(candidate.get('program_fixes') or []) + fixes
 
     elif decision == 'keep':
         revisit = candidate.get('revisit_when')
@@ -785,20 +1088,76 @@ def smell_check(root: Path, job_id: str, packet: dict, candidate: dict, executor
     return out
 
 
+def _as_sections(packet: dict, candidate: dict, why: str, revisit_when: str | None = None) -> dict:
+    """``candidate`` (a split or a new domain) as sections of the page instead, no level added: its groups as
+    sections if sections can hold them; else, on a sectioned page, its current sections kept and listed group by
+    group (so what the split put together stays next to each other); else keep, with the reason. ``revisit_when``
+    is recorded with the sections too (a keep record: the page stays past ``pillar_cards`` by decision)."""
+    sections = [{'name': name, 'why': w, 'card_ids': ids} for name, w, ids in _targets(packet, candidate)]
+    note = {'revisit_when': revisit_when} if revisit_when else {}
+    tries = [sections]
+    known = {s['name']: s for s in packet.get('sections') or () if s.get('kind') in ('section', 'topic')}
+    if known:
+        listed, seen = [], set()
+        for _name, _w, ids in _targets(packet, candidate):
+            wanted = set(ids)
+            for m in packet.get('members') or ():
+                sec = m.get('section')
+                if m['id'] in wanted and sec in known and sec not in seen:
+                    seen.add(sec)
+                    listed.append({'name': sec, 'why': known[sec].get('why') or '', 'from_sections': [sec]})
+        listed += [{'name': n, 'why': x.get('why') or '', 'from_sections': [n]} for n, x in known.items()
+                   if n not in seen]
+        tries.append(listed)
+    for given in tries:
+        as_sections = {'decision': 'section', 'argument': why + '; kept as sections of this page instead. '
+                       + candidate['argument'], 'sections': copy.deepcopy(given), **note}
+        try:
+            return validate(packet, as_sections)
+        except AnswerError:
+            continue
+    return {'decision': 'keep', 'argument': why + '; and sections cannot hold this page. ' + candidate['argument'],
+            'revisit_when': revisit_when or 'names for the groups that another model files the sampled cards under'}
+
+
 def fallback(packet: dict, candidate: dict, smell: dict) -> dict:
     """What a split or new domain becomes when its names fail the smell check: the same groups as sections of the
-    page (no level added), if sections can hold them; else keep, with the reason."""
+    page (no level added), if sections can hold them; else keep, with the reason (:func:`_as_sections`)."""
     why = (f'the new names did not pass the smell check ({smell["correct"]}/{smell["sampled"]} = {smell["score"]:.0%} '
            f'< {smell["threshold"]:.0%}, model {smell["model"]}): readers would not know which to open')
-    sections = [{'name': name, 'why': w, 'card_ids': ids} for name, w, ids in _targets(packet, candidate)]
-    as_sections = {'decision': 'section', 'argument': why + '; kept as sections of this page instead. '
-                   + candidate['argument'], 'sections': sections}
-    try:
-        return validate(packet, as_sections)
-    except AnswerError:
-        return {'decision': 'keep', 'argument': why + '; and sections cannot hold this page. ' + candidate['argument'],
-                'revisit_when': 'names for the groups that another model files the sampled cards under at or above '
-                                f'{smell["threshold"]:.0%}'}
+    out = _as_sections(packet, candidate, why)
+    if out['decision'] == 'keep':
+        out['revisit_when'] = ('names for the groups that another model files the sampled cards under at or above '
+                               f'{smell["threshold"]:.0%}')
+    return out
+
+
+def one_piece(review: dict | None) -> str | None:
+    """The reason of a review that sends a split back because its content is one piece (it names
+    :data:`secondbrain.labels.ONE_PIECE_MARKERS`), else ``None``."""
+    items = (review or {}).get('items') if isinstance(review, dict) else None
+    item = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+    reason = str(item.get('reason') or '')
+    if item.get('decision') != 'revise':
+        return None
+    low = reason.lower()
+    return reason if any(marker in low for marker in labels.ONE_PIECE_MARKERS) else None
+
+
+def settles(packet: dict, candidate: dict, review: dict) -> bool:
+    """The runner's question for a review that revises: does the program settle it instead of a repair round? Yes for
+    a split or a new domain the review calls one piece (:func:`one_piece`): it becomes sections of the page and a keep
+    record (:func:`one_piece_fallback`), with no new answer asked."""
+    return candidate.get('decision') in SMELL_DECISIONS and one_piece(review) is not None
+
+
+def one_piece_fallback(packet: dict, candidate: dict, reason: str) -> dict:
+    """A split the review calls one piece: its groups (or the page's sections) as sections of this page, and a keep
+    record with when to look again (:func:`_as_sections`)."""
+    why = f'the review found the content of the split one piece ({_clip(reason, 200)})'
+    revisit = ('cards of a clearly different subject join this pillar, so that two pillars can be told apart by '
+               'content and not by size')
+    return _as_sections(packet, candidate, why, revisit)
 
 
 # ---------------------------------------------------------------------------
@@ -819,6 +1178,8 @@ def _source_track(catalog: dict, domain: str) -> str:
 def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *, job_id: str,
                          smell: dict | None = None) -> placement.PlacementPlan:
     """Translate a validated regroup ``candidate`` into a single atomic :class:`placement.PlacementPlan`."""
+    if packet['page']['kind'] == HOME:
+        return _home_plan(snapshot, packet, candidate, job_id=job_id)
     domain = packet['domain']['id']
     is_map = packet['page']['kind'] == 'map'
     old_pillar = None if is_map else packet['pillar']['name']
@@ -873,10 +1234,14 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
         structure = {'moc': moc_title, 'page': packet['page']['path'], 'pillar': old_pillar, 'change': 'sections',
                      'before': [{'name': s['name'], 'size': s['size']} for s in packet.get('sections') or ()],
                      'after': [{'name': s['name'], 'size': len(s['cards'])} for s in sections], **smell_note}
+        keep = ()  # a split that became these sections (one piece): the page stays past pillar_cards by decision
+        if (candidate.get('revisit_when') or '').strip():
+            keep = ({'domain': domain, 'pillar': old_pillar, 'reason': reason,
+                     'revisit_when': candidate['revisit_when'].strip(), **smell_note},)
         return placement.plan(
             snapshot, taxonomy_overrides={moc_title: new_tax}, reason=reason, evidence=(job_id,),
             rebuild_entries=False, review_page_mode='none', rebuild_all_mocs=False, affected_domains=sharing,
-            touched_pillars=((domain, old_pillar),), structure=(structure,),
+            touched_pillars=((domain, old_pillar),), structure=(structure,), keep_records=keep,
         )
 
     pointer_ids = {m['id'] for m in packet['members'] if m.get('via') == 'pointer'}
@@ -889,8 +1254,11 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
         ordered, _ = _ordered(new_tax, targets, old_pillar, emptied)
         whys = {t['name']: t['why'] for t in targets}
         section_why = _section_whys(packet)
-        carried = {t['name']: [_sections_entry(n, section_why.get(n, ''), ids) for n, ids in _carried(packet, t['ids'])]
-                   for t in targets}
+        carried = {}
+        for t in targets:  # each new pillar's sections, in the learning order the relations say (check 6)
+            here = dict(_carried(packet, t['ids']))
+            order, _moved = _section_order(packet, list(here.items()))
+            carried[t['name']] = [_sections_entry(n, section_why.get(n, ''), here[n]) for n in order]
         for p in ordered:
             if p['name'] in whys:
                 p['why'] = whys[p['name']]
@@ -907,9 +1275,17 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
                     pointer_moves.append(placement.PointerMove(domain, old_pillar, t['name'], cid))
                 else:
                     moves.append(placement.Move(cid, domain, t['name'], t['name']))
+        reasons = {p['name'].strip(): p for p in candidate['pillars']}
+        pairs = cohesion.pairs_of((a, b) for a, _t, b in _relations(packet))
+        rows = cohesion.report([t['ids'] for t in targets], pairs)
         structure = {'moc': moc_title, 'page': packet['page']['path'], 'pillar': old_pillar, 'change': 'split',
                      'after': [{'name': t['name'], 'size': len(t['ids']),
-                                'sections': [s['name'] for s in carried[t['name']]]} for t in targets],
+                                'sections': [s['name'] for s in carried[t['name']]],
+                                **{k: reasons[t['name']][k].strip() for k in ('together', 'apart')
+                                   if isinstance(reasons[t['name']].get(k), str)},
+                                'cohesion': row} for t, row in zip(targets, rows)],
+                     'cohesion': {'ratio': _ratio_shown(cohesion.ratio([t['ids'] for t in targets], pairs)),
+                                  'sparse': cohesion.sparse(list(member_by_id), pairs)},
                      **smell_note}
         return placement.plan(
             snapshot, moves=moves, pointer_moves=pointer_moves, taxonomy_overrides={moc_title: new_tax},
@@ -972,10 +1348,46 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
     )
 
 
+def _ratio_shown(value: float):
+    return None if value == float('inf') else round(value, 2)
+
+
+def _home_plan(snapshot, packet: dict, candidate: dict, *, job_id: str) -> placement.PlacementPlan:
+    """The home page's decision as one transaction: ``section`` rewrites the catalog's ``tracks`` (one per group, in
+    the order given; a group keeps the id of a track of the same title) and nothing else of the catalog; ``keep``
+    records why the home page stays as it is."""
+    reason = candidate['argument'].strip()
+    if candidate['decision'] == 'keep':
+        return placement.plan(
+            snapshot, reason=reason, evidence=(job_id,), rebuild_entries=False, review_page_mode='none',
+            rebuild_all_mocs=False,
+            keep_records=({'page': HOME, 'reason': reason, 'revisit_when': candidate['revisit_when'].strip()},))
+    from .catalog import validate_catalog
+    catalog = copy.deepcopy(snapshot.catalog)
+    old_ids = {t.get('title'): t.get('id') for t in catalog.get('tracks') or [] if isinstance(t, dict)}
+    tracks, used = [], set()
+    for i, g in enumerate(candidate['groups'], 1):
+        name = g['name'].strip()
+        tid = old_ids.get(name)
+        n = i
+        while not tid or tid in used:
+            tid, n = f't{n}', n + 1
+        used.add(tid)
+        tracks.append({'id': tid, 'title': name, 'why': g['why'].strip(), 'domains': list(g['domains'])})
+    catalog['tracks'] = tracks
+    validate_catalog(catalog)
+    structure = {'page': HOME, 'change': 'home_groups',
+                 'before': [{'title': t['title'], 'domains': t['domains']} for t in packet.get('tracks') or ()],
+                 'after': [{'title': t['title'], 'domains': t['domains']} for t in tracks]}
+    return placement.plan(
+        snapshot, catalog_override=catalog, reason=reason, evidence=(job_id,), rebuild_entries=True,
+        review_page_mode='none', rebuild_all_mocs=False, structure=(structure,))
+
+
 def _summary(res, packet: dict, candidate: dict, *, proposed: dict | None = None, smell: dict | None = None) -> dict:
     return {
         'decision': candidate['decision'],
-        'domain': packet['domain']['id'],
+        'domain': (packet.get('domain') or {}).get('id'),
         'page': packet['page']['path'],
         'pillar': (packet.get('pillar') or {}).get('name'),
         'argument': candidate['argument'],
@@ -989,6 +1401,7 @@ def _summary(res, packet: dict, candidate: dict, *, proposed: dict | None = None
         **({'revisit_when': candidate['revisit_when']} if candidate.get('revisit_when') else {}),
         **({'proposed': proposed['decision']} if proposed and proposed['decision'] != candidate['decision'] else {}),
         **({'smell': smell} if smell else {}),
+        **({'program_fixes': list(candidate['program_fixes'])} if candidate.get('program_fixes') else {}),
         **({'rollback': res.rollback} if res.rollback else {}),
     }
 
@@ -1032,18 +1445,24 @@ def apply(root: Path, job_id: str, *, dry_run: bool = False, require_review: boo
     packet = jobs.read_input(root, job_id)
     proposed = validate(packet, jobs.artifact(root, state, 'candidate'))
     review = jobs.artifact(root, state, 'review') if state.get('review') else None
+    settled = None
     if require_review:
         if review is None:
             raise ValueError(f'regroup job {job_id} requires an independent review before apply')
         check_review(packet, proposed, review)
         item = (review.get('items') or [{}])[0]
         if item.get('decision') != 'accept':
-            return jobs.update(root, job_id, status='needs_revision',
-                               pending=[{'decision': item.get('decision'), 'reason': item.get('reason')}],
-                               applied_paths=[])
-    if smell_executor is None and proposed['decision'] in SMELL_DECISIONS:
-        smell_executor = _configured_smell_executor()
-    candidate, smell = _decide(root, job_id, packet, proposed, smell_executor)
+            if not settles(packet, proposed, review):
+                return jobs.update(root, job_id, status='needs_revision',
+                                   pending=[{'decision': item.get('decision'), 'reason': item.get('reason')}],
+                                   applied_paths=[])
+            settled = one_piece_fallback(packet, proposed, one_piece(review))  # no level added: no smell check
+    if settled is not None:
+        candidate, smell = settled, None
+    else:
+        if smell_executor is None and proposed['decision'] in SMELL_DECISIONS:
+            smell_executor = _configured_smell_executor()
+        candidate, smell = _decide(root, job_id, packet, proposed, smell_executor)
     snapshot = read_snapshot(root)
     pplan = build_placement_plan(root, snapshot, packet, candidate, job_id=job_id, smell=smell)
     res = placement.apply(root, pplan, job_id=job_id, dry_run=dry_run, snapshot=snapshot)
@@ -1080,6 +1499,7 @@ def run(
     domain: str | None = None,
     pillar: str | None = None,
     map_page: bool = False,
+    home: bool = False,
     producer=None,
     reviewer=None,
     smell=None,
@@ -1092,7 +1512,7 @@ def run(
     ``smell`` is the executor of the name smell check (another family than ``producer``); without it the reviewer
     is used, then the configured reviewer."""
     root = Path(root)
-    state = prepare(root, domain=domain, pillar=pillar, map_page=map_page)
+    state = prepare(root, domain=domain, pillar=pillar, map_page=map_page, home=home)
     job_id = state['job_id']
     packet = jobs.read_input(root, job_id)
     smell = smell or reviewer
@@ -1140,7 +1560,7 @@ def lookup(root: Path, snapshot, row: dict, pointer_rows=None) -> dict:
     """What ``sb status`` shows for a page past a line: the applied regroup of that page, or the command."""
     domain = row['domains'][0] if row.get('domains') else row.get('domain')
     try:
-        job_id = job_id_of(packet_of(snapshot, domain, row.get('pillar'), pointer_rows))
+        job_id = job_id_of(packet_of(snapshot, domain, row.get('pillar'), pointer_rows, home=row.get('kind') == HOME))
     except ValueError:
         return {}
     try:
