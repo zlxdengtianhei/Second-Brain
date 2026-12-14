@@ -312,7 +312,7 @@ def test_regroup_new_domain_decision_creates_domain_in_the_source_track(tmp_path
 
 def test_a_map_page_is_grouped_and_empty_entries_retire(tmp_path, monkeypatch):
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=3, ptr_cards=0)
-    monkeypatch.setattr(pagelines, 'UNGROUPED_ITEMS', 1)  # two pillars on the map page: past the line
+    monkeypatch.setattr(pagelines, 'MAP_UNGROUPED_ITEMS', 1)  # two pillars on the map page: past the line
     pkt = regroup.packet_of(read_snapshot(root), 'rag', None)
     assert pkt['page']['kind'] == 'map' and pkt['page']['over_line']
     with pytest.raises(AnswerError, match='decision must be one of'):
@@ -493,14 +493,16 @@ def test_a_page_past_the_safety_line_cannot_be_sectioned(monkeypatch):
 def test_a_split_by_whole_sections_carries_each_section_into_its_new_pillar(tmp_path, monkeypatch):
     """Judge, item 7: no test covered `from_sections` in a split or the sections following their cards (`_carried`).
     A split named by whole sections moves those cards, and each section goes with them; a card named by id takes
-    only itself, leaving its section's other cards where the section went."""
+    only itself, leaving its section's other cards where the section went. The sentence that leads a section goes
+    with it (it was dropped)."""
     import yaml
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
     path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
     tax = yaml.safe_load(path.read_text(encoding='utf-8'))
     ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
     big = next(p for p in tax['pillars'] if p['name'] == '大支柱')
-    big['sections'] = [{'name': '向量节', 'cards': ids[:3]}, {'name': '稀疏节', 'cards': ids[3:]}]
+    big['sections'] = [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]},
+                       {'name': '稀疏节', 'cards': ids[3:]}]
     path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
     plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个可分开学的问题。',
             'pillars': [{'name': '向量近似索引', 'why': '如何构建向量近似索引。', 'from_sections': ['向量节']},
@@ -509,9 +511,31 @@ def test_a_split_by_whole_sections_carries_each_section_into_its_new_pillar(tmp_
     res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(truth), apply_changes=True)
     assert res['decision'] == 'split_pillars'
     after = {p['name']: p for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']}
-    assert after['向量近似索引']['sections'] == [{'name': '向量节', 'cards': ids[:3]}]
+    assert after['向量近似索引']['sections'] == [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]}]
     assert after['稀疏与混合检索']['sections'] == [{'name': '稀疏节', 'cards': ids[3:]}]
     assert sorted(c.id for c in read_snapshot(root).cards.values() if c.fm.get('pillar') == '向量近似索引') == ids[:3]
+
+
+def test_a_new_domain_keeps_the_why_of_the_sections_it_takes(tmp_path, monkeypatch):
+    """A section that moves whole into a new domain's pillar keeps the sentence that leads it."""
+    import yaml
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
+    path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
+    big = next(p for p in tax['pillars'] if p['name'] == '大支柱')
+    big['sections'] = [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]},
+                       {'name': '稀疏节', 'cards': ids[3:]}]
+    path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    plan = {'decision': 'new_domain', 'argument': '向量索引是一门独立的学问，拆成一个领域。',
+            'new_domain': {'slug': 'vector-index', 'moc': '向量索引图谱', 'question': '向量索引怎样权衡召回与延迟？',
+                           'pillars': [{'name': '近似索引结构', 'why': '向量近似检索的核心结构。',
+                                        'from_sections': ['向量节']}]}}
+    truth = {cid: ('近似索引结构' if cid in ids[:3] else '大支柱') for cid in ids}
+    res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(truth), apply_changes=True)
+    assert res['status'] == 'applied' and res['decision'] == 'new_domain'
+    [pillar] = read_snapshot(root).taxonomies['向量索引图谱']['pillars']
+    assert pillar['sections'] == [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]}]
 
 
 def test_retire_with_only_a_map_s_last_pillar_empty_writes_nothing(tmp_path, monkeypatch):

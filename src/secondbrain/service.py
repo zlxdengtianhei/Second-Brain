@@ -54,7 +54,7 @@ class Service:
             else:  # what `sb refresh` reports about the maps (counts only; it lists each one)
                 map_issues = Counter(i['code'] for i in build_mocs(s).issues)
         from .pipelines.ingest import open_conflicts
-        from .pagelines import GROUP_ITEMS, HEADINGS, UNGROUPED_ITEMS, hints
+        from .pagelines import GROUP_ITEMS, HEADINGS, MAP_UNGROUPED_ITEMS, UNGROUPED_ITEMS, hints
         from . import bridges
         conflicts = open_conflicts(self.root, s)
         waiting = self.needs_review()
@@ -71,8 +71,10 @@ class Service:
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
-                'pages': {'over_line': page_hints['over_line'], 'retire': page_hints['retire']},
-                **({'pages_hint': f'map pages past a line (unheaded page > {UNGROUPED_ITEMS} items, > {HEADINGS} '
+                'pages': {'over_line': page_hints['over_line'], 'retire': page_hints['retire'],
+                          'balance': page_hints['balance']},
+                **({'pages_hint': f'map pages past a line (unheaded pillar page > {UNGROUPED_ITEMS} items or map page > '
+                                  f'{MAP_UNGROUPED_ITEMS} pillars, > {HEADINGS} '
                                   f'headings, or a heading over > {GROUP_ITEMS} items): `sb regroup --apply` sections '
                                   'the page first, and splits a pillar or carves a new domain only when sections '
                                   'cannot hold it and the new names pass the smell check; or it records keep with '

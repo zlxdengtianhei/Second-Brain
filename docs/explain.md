@@ -28,14 +28,34 @@ its bytes stay in the rollback journal. The result lists `topics_before` per car
 
 ## When a page grows
 
-The lines are on the generated page, not on how deep the map is (`secondbrain.pagelines`): a page without headings
-reads well up to 25 items; a page with headings, up to 15 headings of at most 40 items each. A page is not cut into
+The lines are on the generated page, not on how deep the map is (`secondbrain.pagelines`): a pillar page without
+headings reads well up to 25 items, a map's root page up to 9 pillars (each pillar line says more than a card line);
+a page with headings, up to 15 headings of at most 40 items each. A page is not cut into
 numbered parts by position; only past a safety line of 400 items is it cut, between sections (a section is cut
 inside only when it alone holds more, reported as `section_over_safety_line`), each part titled and linked by its
 first and last section, and `sb refresh` reports that (`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
 
-`sb status` lists the pages past a line under `pages.over_line` (worst first, with the `sb regroup` command), and
-the empty sections, pillar groups and pillars under `pages.retire`. `sb regroup` runs the closed loop (plan + atomic
+A sectioned pillar page of more than 25 items is an outline: under the title a breadcrumb (map › group › pillar)
+and what the pillar covers, then a table of contents in learning order (each section with its number of cards and
+two or three representative cards, the most pointed-at ones, as plain text), then each section's heading, its
+leading sentence and its cards in a callout folded by default (`> [!note]-`), and at the bottom the previous and
+next pillar of the map page. Obsidian opens a page at its top when the reader comes back from a card; folded, the
+reader opens the section again instead of scrolling a long list. A model reading the markdown still reads every
+card line: the table of contents and the representatives are what save it reading. A page of at most 25 items, or
+of one section, is rendered as before. A grouped map page opens with a table of contents of its groups.
+
+Inside a section the cards are in learning order (`secondbrain.ordering`): a card comes after the cards it depends
+on, is a part of, is an example or a step of, tests or is derived from; where no relation decides, the card more
+cards of the section build on comes first, then the order the map had. Sections keep the taxonomy's order, except
+that a section that two or more relations say builds on a later one (and none the other way) moves behind it on
+the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. The review queue's order
+and the learning-order cycles `sb status` counts still read only `depends_on`, `follows`, `required_by` and
+`precedes`.
+
+`sb status` lists the pages past a line under `pages.over_line` (worst first, with the `sb regroup` command), the
+empty sections, pillar groups and pillars under `pages.retire`, and under `pages.balance` the pillars of more than
+150 cards (`large`) and of fewer than 8 (`small`, each with its closest sibling by relations); balance is reported
+only, nothing is changed or refused. `sb regroup` runs the closed loop (plan + atomic
 apply via `placement`), from the cheapest remedy up:
 
 ```bash

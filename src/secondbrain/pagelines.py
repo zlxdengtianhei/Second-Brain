@@ -6,7 +6,7 @@ lines are set on the page and on its groups (the headings a page is divided by),
 :func:`secondbrain.moc.page_plan` says what every page lists; this module holds the lines and reads that plan, so
 `sb status`, `sb regroup` and the placement check (I6) all measure the same thing in one place.
 
-The four numbers are signal lines, not limits: past one, the page is looked at again (``sb regroup``), from the
+The numbers are signal lines, not limits: past one, the page is looked at again (``sb regroup``), from the
 cheapest remedy up (group the page, then split the pillar, then a new domain). Each line says what it protects and
 which reading tunes it; the numbers are the initial values of decision D-05 and move with the tree-test readings,
 not to keep a line quiet.
@@ -37,6 +37,22 @@ SAFETY_ITEMS = 400
 #: page asked of a model three times came back as 16-17 sections of 35-37 cards each, never within 15 x 40. Tuned by
 #: how often a `section` answer is refused for the headings line.
 GROUP_FILL = 0.8
+
+#: Pillars a map page lists without groups. Protects: each pillar line also says what the pillar covers, so a map
+#: page is scanned more slowly than a list of cards; past it the pillars are grouped under headings (`sb regroup
+#: --map`) and the page gets a table of contents. Tuned by: first wrong click on map pages in the tree test (the
+#: combined sample grouped 15 pillars in 4 groups). Initial value, to be measured.
+MAP_UNGROUPED_ITEMS = 9
+#: Items past which a sectioned pillar page folds each section and opens with a table of contents. Protects: Obsidian
+#: opens a page at its top when the reader comes back from a card, so the reader finds the section again from a page
+#: of a few dozen lines instead of scrolling a long list. A page of at most this many items, or of one section, is
+#: rendered as before. Initial value: :data:`UNGROUPED_ITEMS`; tuned by the lines a reader scrolls back to a section.
+FOLD_FROM = UNGROUPED_ITEMS
+#: Balance (reported only): a pillar of more cards than this is a candidate for a split into sibling pillars by
+#: content, and one of fewer than :data:`PILLAR_SMALL` a candidate to join its closest sibling. Neither is a line a
+#: page is measured against; `sb status` lists them under ``pages.balance``. Initial values, to be measured.
+PILLAR_SPLIT_FROM = 150
+PILLAR_SMALL = 8
 
 
 def grouped_capacity() -> int:
@@ -69,7 +85,8 @@ class Group:
 class PageSpec:
     """What one generated page lists. ``kind``: ``map`` (a map's root page), ``pillar``, ``residual``. ``part`` and
     ``parts`` number a page cut at :data:`SAFETY_ITEMS`, and ``part_label`` names a part by the sections it holds;
-    ``extra_items`` are clickable lines outside the groups (the residual line on a map page)."""
+    ``extra_items`` are clickable lines outside the groups (the residual line on a map page). ``folded``: a pillar
+    page whose sections are folded under a table of contents (:func:`folds`)."""
 
     kind: str
     moc: str
@@ -81,6 +98,7 @@ class PageSpec:
     parts: int = 1
     extra_items: int = 0
     part_label: str = ''
+    folded: bool = False
 
     @property
     def items(self) -> int:
@@ -98,6 +116,20 @@ class PageSpec:
         return max((len(g.items) for g in self.groups), default=0)
 
 
+def ungrouped_limit(kind: str) -> int:
+    """Items a page of ``kind`` lists without headings: :data:`MAP_UNGROUPED_ITEMS` on a map's root page,
+    :data:`UNGROUPED_ITEMS` on a pillar page."""
+    return MAP_UNGROUPED_ITEMS if kind == 'map' else UNGROUPED_ITEMS
+
+
+def folds(groups) -> bool:
+    """True when a pillar page of ``groups`` (all its parts) folds its sections: more than :data:`FOLD_FROM` items
+    and at least two sections with items. Topics of a four-level pillar do not fold."""
+    shown = [g for g in groups if g.items]
+    return (sum(len(g.items) for g in shown) > FOLD_FROM
+            and sum(1 for g in shown if g.kind == 'section') >= 2)
+
+
 def over_line(page: PageSpec) -> list[dict]:
     """The lines ``page`` is past: ``[{line, value, limit[, group]}]``, empty when it is within all of them. A
     residual page is not measured: its cards wait for a pillar, not for grouping."""
@@ -107,8 +139,9 @@ def over_line(page: PageSpec) -> list[dict]:
     if page.items > SAFETY_ITEMS:  # cut into parts however it is grouped (D-10): a line of its own
         out.append({'line': 'safety_items', 'value': page.items, 'limit': SAFETY_ITEMS})
     if page.headings == 0:
-        if page.items > UNGROUPED_ITEMS:
-            out.append({'line': 'ungrouped_items', 'value': page.items, 'limit': UNGROUPED_ITEMS})
+        limit = ungrouped_limit(page.kind)
+        if page.items > limit:
+            out.append({'line': 'ungrouped_items', 'value': page.items, 'limit': limit})
         return out
     if page.headings > HEADINGS:
         out.append({'line': 'headings', 'value': page.headings, 'limit': HEADINGS})
@@ -139,7 +172,7 @@ def whole(pages) -> list[PageSpec]:
                 else:
                     groups.append(g)
             out[-1] = PageSpec(prev.kind, prev.moc, prev.path, prev.domains, prev.pillar, tuple(groups),
-                               1, 1, prev.extra_items + p.extra_items)
+                               1, 1, prev.extra_items + p.extra_items, folded=prev.folded)
         else:
             out.append(p)
     return out
@@ -169,7 +202,8 @@ def severity(row: dict) -> float:
 
 def hints(snapshot, pointer_rows=None) -> dict:
     """What `sb status` says about map pages: the pages past a line (worst first, each with the `sb regroup` command),
-    and what could retire: sections, pillar groups and pillars with no member."""
+    what could retire (sections, pillar groups and pillars with no member), and the pillars out of balance
+    (:func:`balance`; a small pillar names its closest sibling by relations, ``None`` when it has none)."""
     from .moc import page_plan
     plan = page_plan(snapshot, pointers=pointer_rows)
     rows = over(plan)
@@ -177,7 +211,34 @@ def hints(snapshot, pointer_rows=None) -> dict:
         domain = r['domains'][0] if r['domains'] else ''
         r['command'] = (f'sb regroup --domain {domain} --pillar {r["pillar"]}' if r['kind'] == 'pillar'
                         else f'sb regroup --domain {domain} --map')
-    return {'over_line': rows, 'retire': retirable(plan)}
+    out = {'over_line': rows, 'retire': retirable(plan)}
+    report = balance(plan)
+    if report['large'] or report['small']:
+        from .moc import PillarGraph
+        graph = PillarGraph(snapshot, pointers=pointer_rows)
+        for row in report['small']:
+            row['closest'] = graph.closest_sibling(row['moc'], row['pillar'])
+    out['balance'] = report
+    return out
+
+
+def balance(pages) -> dict:
+    """Pillars far from the size of their siblings: ``{'large': [...], 'small': [...]}``, each row ``{moc,
+    domains, pillar, items}``, largest and smallest first. Large: more than :data:`PILLAR_SPLIT_FROM` items (a split
+    into sibling pillars by content is looked at; a pillar whose content is one piece stays whole). Small: fewer
+    than :data:`PILLAR_SMALL` (it may join its closest sibling). Reported only: nothing is changed or refused."""
+    large, small = [], []
+    for p in whole(pages):
+        if p.kind != 'pillar':
+            continue
+        row = {'moc': p.moc, 'domains': list(p.domains), 'pillar': p.pillar, 'items': p.items}
+        if p.items > PILLAR_SPLIT_FROM:
+            large.append(row)
+        elif 0 < p.items < PILLAR_SMALL:
+            small.append(row)
+    large.sort(key=lambda r: (-r['items'], r['moc'], r['pillar']))
+    small.sort(key=lambda r: (r['items'], r['moc'], r['pillar']))
+    return {'large': large, 'small': small}
 
 
 def retirable(pages) -> list[dict]:

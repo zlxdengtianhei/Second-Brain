@@ -204,7 +204,7 @@ def _reading(page) -> dict:
     return {'kind': page.kind, 'path': page.path, 'items': page.items, 'headings': page.headings,
             'largest_group': page.largest_group, 'over_line': pagelines.over_line(page),
             'sections_can_fit': page.items <= pagelines.grouped_capacity(),
-            'lines': {'ungrouped_items': pagelines.UNGROUPED_ITEMS, 'headings': pagelines.HEADINGS,
+            'lines': {'ungrouped_items': pagelines.ungrouped_limit(page.kind), 'headings': pagelines.HEADINGS,
                       'group_items': pagelines.GROUP_ITEMS, 'grouped_capacity': pagelines.grouped_capacity()}}
 
 
@@ -445,6 +445,13 @@ def _carried(packet: dict, ids: list) -> list[tuple[str, list]]:
         if here:
             out.append((s['name'], here))
     return out
+
+
+def _section_whys(packet: dict) -> dict:
+    """``{section name: why}`` of the page's current sections: a section that follows its cards into a new pillar
+    keeps the sentence that leads it."""
+    return {s['name']: s.get('why') or '' for s in packet.get('sections') or ()
+            if s.get('kind') in ('section', 'topic') and isinstance(s.get('name'), str)}
 
 
 def _lines_problem(page: pagelines.PageSpec, where: str) -> str | None:
@@ -881,7 +888,9 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
         emptied = {old_pillar} if old_pillar not in set(target_names) else set()
         ordered, _ = _ordered(new_tax, targets, old_pillar, emptied)
         whys = {t['name']: t['why'] for t in targets}
-        carried = {t['name']: [_sections_entry(n, '', ids) for n, ids in _carried(packet, t['ids'])] for t in targets}
+        section_why = _section_whys(packet)
+        carried = {t['name']: [_sections_entry(n, section_why.get(n, ''), ids) for n, ids in _carried(packet, t['ids'])]
+                   for t in targets}
         for p in ordered:
             if p['name'] in whys:
                 p['why'] = whys[p['name']]
@@ -920,9 +929,10 @@ def build_placement_plan(root: Path, snapshot, packet: dict, candidate: dict, *,
     sink = []
     nd_targets = [(p['name'].strip(), p['why'].strip(), _members_of(packet, p, sink, '')) for p in nd['pillars']]
     new_pillars = []
+    section_why = _section_whys(packet)
     for i, (name, why, ids) in enumerate(nd_targets, 1):
         entry = {'name': name, 'order': i, 'why': why}
-        sec = [_sections_entry(n, '', s) for n, s in _carried(packet, ids)]
+        sec = [_sections_entry(n, section_why.get(n, ''), s) for n, s in _carried(packet, ids)]
         if sec:
             entry['sections'] = sec
         new_pillars.append(entry)

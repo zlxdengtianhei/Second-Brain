@@ -568,3 +568,137 @@ def test_a_page_past_the_safety_line_is_cut_between_sections_and_each_part_is_na
     proj = moc.build_mocs(snap, pointers=[])
     [issue] = [i for i in proj.issues if i["code"] == "section_over_safety_line"]
     assert (issue["pillar"], issue["section"]) == ("支柱P", "大节")
+
+
+# --------------------------------------------------------------------------
+# Outline pages: folded sections, table of contents, representatives, learning order of sections
+# --------------------------------------------------------------------------
+def _outline_snapshot(n_first=14, n_second=12, sections_order=("乙节", "甲节"), extra_pillars=1):
+    """A map with pillar P of two sections (甲节 holds what two cards of 乙节 build on) and one card in no section,
+    listed in ``sections_order``; then ``extra_pillars`` small pillars."""
+    cat = catalog({"flat": "平铺图", "other": "他图"})
+    first = ["c%d" % i for i in range(1, n_first + 1)]
+    second = ["c%d" % i for i in range(n_first + 1, n_first + n_second + 1)]
+    loose = "c%d" % (n_first + n_second + 1)
+    cards = {cid: make_card(int(cid[1:]), "flat", "支柱P", "支柱P") for cid in first + second + [loose]}
+    for cid in second[:2]:
+        cards[cid].fm["relations"] = [{"type": "depends_on", "target": first[3]}]
+    cards[first[1]].fm["relations"] = [{"type": "part_of", "target": first[5]}]  # c6 is the whole: before c2
+    secs = {"甲节": {"name": "甲节", "why": "先学的。", "cards": first},
+            "乙节": {"name": "乙节", "why": "建立在甲节上。", "cards": second}}
+    pillars = [{"name": "支柱P", "order": 1, "why": "讲 P。", "topics": ["支柱P"], "group": "核心组",
+                "sections": [secs[n] for n in sections_order]}]
+    for k in range(extra_pillars):
+        name = "支柱Q%d" % k
+        pillars.append({"name": name, "order": 2 + k, "why": "w", "topics": [name]})
+        cards["c%d" % (900 + k)] = make_card(900 + k, "flat", name, name)
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n", "groups": [{"name": "核心组", "why": "先学", "order": 1}],
+                     "pillars": pillars}}
+    cards["c800"] = make_card(800, "other")
+    return snapshot(cards, tax, cat), first, second, loose
+
+
+def test_a_pillar_page_past_25_items_folds_its_sections_and_has_a_toc():
+    from secondbrain import pointers as pointer_store
+    snap, first, second, loose = _outline_snapshot()
+    row = pointer_store.make_row("flat", "支柱P", "c800", at="2026-12-14T08:00:00Z", job_id="seed")
+    proj = moc.build_mocs(snap, pointers=[row])
+    L = labels.moc()
+    page = page_texts(proj)["20_MOCs/平铺图/01支柱P--01.md"]
+    [spec] = [p for p in moc.page_plan(snap, pointers=[row]) if p.pillar == "支柱P"]
+    assert spec.folded and spec.items == 28
+    lines = page.splitlines()
+    assert lines[5] == "[[20_MOCs/平铺图.md|平铺图]] › 核心组 › 支柱P"
+    assert L["covers_what"] % "讲 P。" in lines
+    toc = page.split(L["toc"], 1)[1].split("\n## ", 1)[0]
+    assert [line.split(" ", 1)[0] for line in toc.strip().splitlines()] == ["1.", "2.", "3.", "4."]
+    entries = toc.strip().splitlines()
+    assert entries[1].startswith(L["toc_line"] % (2, "[[#甲节]]", 14))
+    assert entries[2].startswith(L["toc_line"] % (3, "[[#乙节]]", 12))
+    assert entries[3].startswith(L["toc_line"] % (4, "[[#%s]]" % L["unsectioned"], 1))
+    assert "|%s]]" % L["pointers_short"] in entries[0]  # the pointer block first, by its short name
+    # every member is listed once, inside a folded callout; no card line outside one
+    for c in list(snap.cards.values()):
+        if c.id in first + second + [loose, "c800"]:
+            assert page.count("> - [[%s|" % c.path) == 1, c.id
+    assert "\n- [[10_Knowledge" not in page
+    assert page.count(L["fold"].split("%d")[0]) == 4
+    # the sections follow their relations (甲节 first), and the cards inside a section too (the whole c6 before c2)
+    assert page.index("## 甲节") < page.index("## 乙节") < page.index("## " + L["unsectioned"])
+    one = page.split("## 甲节", 1)[1].split("## 乙节", 1)[0]
+    assert one.index("/c6.md|") < one.index("/c2.md|")
+    [fix] = proj.metrics["mocs"]["平铺图"]["section_order_fixes"]
+    assert fix["pillar"] == "支柱P" and "'乙节' moved after '甲节'" in fix["fix"]
+    nav = page.split(L["navigation"], 1)[1]
+    assert L["next_pillar"] % "[[20_MOCs/平铺图/02支柱Q0--01.md|02·支柱Q0]]" in nav
+    assert L["previous_pillar"].split("%s")[0] not in nav  # the first pillar has none before it
+    assert "[[20_MOCs/平铺图.md|%s]]" % L["back_to_root"] in nav
+
+
+def test_representatives_are_the_most_pointed_at():
+    snap, first, second, _ = _outline_snapshot()
+    page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+    L = labels.moc()
+    reps = L["toc_reps"] % L["rep_sep"].join(L["rep"] % t for t in ("卡4", "卡6", "卡1"))
+    toc_line = next(line for line in page.splitlines() if "[[#甲节]]" in line)
+    assert toc_line.endswith(reps)  # c4 is pointed at twice, c6 once; then learning order
+    assert "[[10_Knowledge/flat/c4.md|" not in toc_line  # plain text: a card is linked once per page
+
+
+def test_a_small_pillar_page_is_unchanged():
+    """At most 25 items, or one section: the page lists its cards as before (no table of contents, no callout)."""
+    L = labels.moc()
+    for n_first, n_second in ((12, 12), (25, 0)):  # 25 items in two sections; 26 items in one section (and a tail)
+        snap, *_ = _outline_snapshot(n_first=n_first, n_second=n_second)
+        if n_second == 0:
+            snap.taxonomies["平铺图"]["pillars"][0]["sections"] = [
+                s for s in snap.taxonomies["平铺图"]["pillars"][0]["sections"] if s["cards"]]
+        page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+        [spec] = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == "支柱P"]
+        assert not spec.folded, (n_first, n_second)
+        assert "[!note]" not in page and L["toc"] not in page and " › " not in page
+        assert page.count("\n- [[10_Knowledge/flat/") == spec.items
+        assert page.splitlines()[4:7] == ["", "讲 P。", ""]
+
+
+def test_the_page_index_marker_stays_on_the_map_page():
+    """The review plugin reads the page index heading to tell the vault's language; a grouped map page opens with
+    its table of contents and keeps that heading and the pillar list."""
+    L = labels.moc()
+    snap, *_ = _outline_snapshot()
+    root = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图.md"]
+    assert L["page_index"] in root and L["pillars"] in root
+    toc = root.split(L["map_toc"] + "\n", 1)[1].split("\n## ", 1)[0]
+    assert toc.strip().splitlines() == [L["map_toc_line"] % (1, "[[#核心组]]", 1, 27),
+                                        L["map_toc_line"] % (2, "[[#%s]]" % L["ungrouped"], 1, 1)]
+    assert root.index(L["map_toc"]) < root.index(L["pillars"])
+
+
+def test_a_map_page_past_nine_pillars_is_grouped():
+    snap, *_ = _outline_snapshot(extra_pillars=pagelines.MAP_UNGROUPED_ITEMS - 1)
+    tax = snap.taxonomies["平铺图"]
+    tax.pop("groups")
+    tax["pillars"][0].pop("group")
+    root = next(p for p in moc.page_plan(snap, pointers=[]) if p.kind == "map" and p.moc == "平铺图")
+    assert root.items == pagelines.MAP_UNGROUPED_ITEMS and pagelines.over_line(root) == []
+    more, *_ = _outline_snapshot(extra_pillars=pagelines.MAP_UNGROUPED_ITEMS)
+    more.taxonomies["平铺图"].pop("groups")
+    more.taxonomies["平铺图"]["pillars"][0].pop("group")
+    [row] = [r for r in pagelines.over(moc.page_plan(more, pointers=[])) if r["kind"] == "map"]
+    assert row["lines"] == [{"line": "ungrouped_items", "value": pagelines.MAP_UNGROUPED_ITEMS + 1,
+                             "limit": pagelines.MAP_UNGROUPED_ITEMS}]
+    pillar_row = next(p for p in moc.page_plan(more, pointers=[]) if p.kind == "pillar")
+    assert pagelines.ungrouped_limit(pillar_row.kind) == pagelines.UNGROUPED_ITEMS  # a pillar page keeps 25
+
+
+def test_balance_lists_small_pillars():
+    snap, first, *_ = _outline_snapshot(extra_pillars=2)
+    snap.cards["c900"].fm["relations"] = [{"type": "depends_on", "target": first[0]}]
+    report = pagelines.hints(snap, pointer_rows=[])["balance"]
+    assert report["large"] == []
+    assert [(r["pillar"], r["items"], r["closest"]) for r in report["small"]] == [
+        ("支柱Q0", 1, "支柱P"), ("支柱Q1", 1, None)]
+    big = pagelines.balance([pagelines.PageSpec("pillar", "m", "p", ("d",), "大", (
+        pagelines.Group("s", tuple(range(pagelines.PILLAR_SPLIT_FROM + 1)), "section"),))])
+    assert big == {"large": [{"moc": "m", "domains": ["d"], "pillar": "大", "items": pagelines.PILLAR_SPLIT_FROM + 1}],
+                   "small": []}

@@ -5,7 +5,10 @@ The Chinese map pages must stay byte-identical to the recorded ones:
 ``tests/moc_fixture.snapshot()`` with the package at a87a7a8, before the page
 text moved into :mod:`secondbrain.labels`; it was recorded again when pillar
 pages stopped being cut by position (sections, pillar groups and the safety
-line, branch sb-ia-depth-20261212). The fixture is small, so these tests lower
+line, branch sb-ia-depth-20261212), and again when sectioned pillar pages past 25 items became outlines with a
+table of contents and folded sections, and grouped map pages got a table of contents (branch sb-form-v2-a; the
+fixture gained a long sectioned pillar for it, and the pages it had before changed only on map A's root page). The
+fixture is small, so these tests lower
 the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations
