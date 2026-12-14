@@ -86,6 +86,9 @@ diagrams = true              # 每 10 张新卡多一次模型调用；Mermaid �
 [taxonomy]
 extra_reviewers = 0
 
+[maps]
+representatives = false      # 大纲支柱页上每节是否写代表卡
+
 [git]
 commit = false
 
@@ -214,6 +217,12 @@ mode = "sequential"          # sequential | parallel
 它必须和写方案的模型不同家族（调用前核一次，调用后按端点报回的模型再核一次）。host 执行器跑不了气味检：在
 `--executor host` 下，`sb regroup` 能分节、能记“不动”，拆柱或拆新领域要用 `--executor api` 并设好这样的复核模型
 （[explain.zh-CN.md](explain.zh-CN.md)）。
+
+### `[maps]`
+
+| 配置项 | 默认值 | 含义 |
+|---|---|---|
+| `representatives` | false | 在大纲支柱页（已分节、多于 25 项的页，见 [explain.zh-CN.md](explain.zh-CN.md)）上，每节在目录行和折叠块标题后写两三张代表卡，取被指向最多的。默认关：加它的那批样张里，它和另外两处改动一起量，agent 检索完成率低了 13.9 点（95% 区间 −25.0 到 −2.8），分不出三处各占多少；代表卡也没让“点错节”变少。缺省值等单独量它的读数再定。 |
 
 ### `[taxonomy]` 和 `[git]`
 

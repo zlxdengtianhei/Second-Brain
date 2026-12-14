@@ -635,7 +635,14 @@ def test_a_pillar_page_past_25_items_folds_its_sections_and_has_a_toc():
     assert "[[20_MOCs/平铺图.md|%s]]" % L["back_to_root"] in nav
 
 
+def _with_representatives(on):
+    from dataclasses import replace
+    from secondbrain import config
+    config.activate(replace(config.Settings(), maps=config.MapsConfig(representatives=on)))
+
+
 def test_representatives_are_the_most_pointed_at():
+    _with_representatives(True)
     snap, first, second, _ = _outline_snapshot()
     page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
     L = labels.moc()
@@ -643,6 +650,23 @@ def test_representatives_are_the_most_pointed_at():
     toc_line = next(line for line in page.splitlines() if "[[#甲节]]" in line)
     assert toc_line.endswith(reps)  # c4 is pointed at twice, c6 once; then learning order
     assert "[[10_Knowledge/flat/c4.md|" not in toc_line  # plain text: a card is linked once per page
+    fold = next(line for line in page.split("## 甲节", 1)[1].splitlines() if line.startswith("> [!note]"))
+    assert fold == L["fold"] % 14 + reps
+
+
+def test_without_representatives_the_toc_and_folds_name_no_card():
+    """Off by default: a table-of-contents line is the section and its count, a fold title its count."""
+    L = labels.moc()
+    for on in (None, False):
+        if on is not None:
+            _with_representatives(on)
+        snap, *_ = _outline_snapshot()
+        page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+        toc = page.split(L["toc"], 1)[1].split("\n## ", 1)[0].strip().splitlines()
+        assert toc[0] == L["toc_line"] % (1, "[[#甲节]]", 14) and toc[1] == L["toc_line"] % (2, "[[#乙节]]", 12)
+        folds = [line for line in page.splitlines() if line.startswith("> [!note]")]
+        assert folds == [L["fold"] % 14, L["fold"] % 12, L["fold"] % 1]
+        assert L["toc_reps"].split("%s")[0] not in page
 
 
 def test_a_small_pillar_page_is_unchanged():

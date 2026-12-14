@@ -86,6 +86,9 @@ diagrams = true              # one extra model call per 10 new cards; Mermaid is
 [taxonomy]
 extra_reviewers = 0
 
+[maps]
+representatives = false      # representative cards per section on outline pillar pages
+
 [git]
 commit = false
 
@@ -215,6 +218,12 @@ The smell check runs on the reviewer `sb regroup` uses: `[explain.reviewer]`, el
 model the endpoint reports). A host executor cannot run it: under `--executor host` `sb regroup` sections pages and
 records keeps, and a split or a new domain needs `--executor api` with such a reviewer set
 ([explain.md](explain.md#when-a-page-grows)).
+
+### `[maps]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `representatives` | false | On an outline pillar page (a sectioned page of more than 25 items, [explain.md](explain.md#when-a-page-grows)), name two or three representative cards per section, the most pointed-at, after its line in the table of contents and on its folded block. Off by default: in the sample that added them, they were measured together with two other changes, agent retrieval lost 13.9 points (95% interval −25.0 to −2.8) and the share of the three could not be told apart; the representatives did not lower wrong clicks into a section. The default follows the reading that measures them alone. |
 
 ### `[taxonomy]` and `[git]`
 

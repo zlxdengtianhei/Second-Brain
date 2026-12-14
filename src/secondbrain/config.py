@@ -226,6 +226,20 @@ class RegroupConfig:
 
 
 @dataclass(frozen=True)
+class MapsConfig:
+    #: Name two or three representative cards (the most pointed-at) per section on an outline pillar page, in its
+    #: table of contents and on each folded block. Off by default: in the combined sample the representatives,
+    #: the one-line link to the organisation page and the short map narrative were measured together, and agent
+    #: retrieval lost 13.9 points [-25.0, -2.8] with no way to tell which of the three did it; the representatives
+    #: did not lower wrong clicks into a section. Set it from the reading that measures them apart.
+    representatives: bool = False
+
+    def __post_init__(self):
+        if not isinstance(self.representatives, bool):
+            raise ValueError('maps.representatives must be true or false')
+
+
+@dataclass(frozen=True)
 class Settings:
     vault: Path | None = None
     layout: VaultLayout = field(default_factory=VaultLayout)
@@ -237,6 +251,7 @@ class Settings:
     export: ExportConfig = field(default_factory=ExportConfig)
     explain: ExplainConfig = field(default_factory=ExplainConfig)
     regroup: RegroupConfig = field(default_factory=RegroupConfig)
+    maps: MapsConfig = field(default_factory=MapsConfig)
     card_language: str = 'en'         # en | zh (card headings and the text of generated pages)
     card_language_set: bool = False   # the config file sets [cards] language (else the vault's is used)
     card_diagrams: bool = True        # run the diagram step after review (secondbrain.diagrams)
@@ -265,7 +280,7 @@ def _dataclass(cls, values: dict, name: str):
 
 def parse(data: dict, *, source: Path | None = None) -> Settings:
     top = {'vault', 'layout', 'executor', 'review', 'model_families', 'ingest', 'cards',
-           'taxonomy', 'git', 'state_dir', 'export', 'explain', 'regroup'}
+           'taxonomy', 'git', 'state_dir', 'export', 'explain', 'regroup', 'maps'}
     unknown = sorted(set(data) - top)
     if unknown:
         raise ValueError(f'Unknown config sections or keys: {unknown}')
@@ -313,6 +328,7 @@ def parse(data: dict, *, source: Path | None = None) -> Settings:
         export=export,
         explain=explain,
         regroup=_dataclass(RegroupConfig, dict(_section(data, 'regroup')), 'regroup'),
+        maps=_dataclass(MapsConfig, dict(_section(data, 'maps')), 'maps'),
         card_language=language,
         card_language_set='language' in cards,
         card_diagrams=diagrams,
@@ -555,6 +571,10 @@ diagrams = true              # one extra model call per 10 new cards; Mermaid is
 
 [taxonomy]
 extra_reviewers = 0
+
+[maps]
+representatives = false      # name 2-3 representative cards per section on outline pillar pages (off: not measured
+                             # apart from the other changes of the same sample; docs/configuration.md)
 
 [git]
 commit = false

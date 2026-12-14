@@ -36,12 +36,12 @@ inside only when it alone holds more, reported as `section_over_safety_line`), e
 first and last section, and `sb refresh` reports that (`page_over_safety_line`). The numbers are signal lines for looking again, tuned by tree-test readings, not limits.
 
 A sectioned pillar page of more than 25 items is an outline: under the title a breadcrumb (map › group › pillar)
-and what the pillar covers, then a table of contents in learning order (each section with its number of cards and
-two or three representative cards, the most pointed-at ones, as plain text), then each section's heading, its
+and what the pillar covers, then a table of contents in learning order (each section with its number of cards; with
+`[maps] representatives` on, also two or three representative cards, the most pointed-at, as plain text), then each section's heading, its
 leading sentence and its cards in a callout folded by default (`> [!note]-`), and at the bottom the previous and
 next pillar of the map page. Obsidian opens a page at its top when the reader comes back from a card; folded, the
 reader opens the section again instead of scrolling a long list. A model reading the markdown still reads every
-card line: the table of contents and the representatives are what save it reading. A page of at most 25 items, or
+card line: the table of contents is what saves it reading. A page of at most 25 items, or
 of one section, is rendered as before. A grouped map page opens with a table of contents of its groups.
 
 Inside a section the cards are in learning order (`secondbrain.ordering`): a card comes after the cards it depends

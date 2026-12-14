@@ -25,8 +25,9 @@ Design notes relevant to consumers:
   page order is :mod:`secondbrain.ordering`'s, which also reads part, example,
   step, test and derivation relations.
 * A sectioned pillar page of more than ``pagelines.FOLD_FROM`` items is an
-  outline: breadcrumb, table of contents in learning order with representative
-  cards, each section's cards in a folded callout, previous and next pillar.
+  outline: breadcrumb, table of contents in learning order (representative
+  cards with ``[maps] representatives``), each section's cards in a folded
+  callout, previous and next pillar.
 
 Only Python standard library + PyYAML is used.
 """
@@ -826,19 +827,19 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
     root_spec = plan["pages"][0]
     first_page = {spec.pillar: spec.path for spec in plan["pages"] if spec.kind == "pillar" and spec.part == 1}
     reading = [name for g in root_spec.groups for name in g.items if name in first_page]
-    pointed = None
+    pointed = titles = None
     for spec in plan["pages"]:
         if spec.kind != "pillar":
             continue
         p = pillar_meta[spec.pillar]
         outline = None
         if spec.folded:
-            if pointed is None:
+            if pointed is None and representatives_on():
                 pointed = ordering.pointed_at(snapshot.cards.values())
                 titles = {cid: c.title for cid, c in snapshot.cards.items()}
             at = reading.index(p.name) if p.name in reading else -1
             near = [reading[at - 1] if at > 0 else None, reading[at + 1] if 0 <= at < len(reading) - 1 else None]
-            outline = {"pointed": pointed, "titles": titles, "group": p.group,
+            outline = {"pointed": pointed, "titles": titles if pointed is not None else {}, "group": p.group,
                        "siblings": [None if n is None else _link(first_page[n], "%02d·%s" % (pillar_meta[n].order, n))
                                     for n in near]}
         text = _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id,
@@ -937,17 +938,27 @@ def _heading_link(heading, label):
     return "[[#%s]]" % target if target == label else "[[#%s|%s]]" % (target, _alias(label))
 
 
+def representatives_on():
+    """True when outline pages name representative cards (``[maps] representatives``; off by default)."""
+    from . import config
+    return config.active().maps.representatives
+
+
 def _representatives(ids, outline):
-    """The representative cards of a group, as plain text (no link: a card is linked once per page)."""
+    """The representative cards of a group as plain text after the table-of-contents line and the fold title (no
+    link: a card is linked once per page); nothing when ``[maps] representatives`` is off."""
+    if outline.get("pointed") is None:
+        return ""
     L = labels.moc()
     picked = ordering.representatives(ids, outline["pointed"])
-    return L["rep_sep"].join(L["rep"] % outline["titles"].get(cid, cid) for cid in picked)
+    return L["toc_reps"] % L["rep_sep"].join(L["rep"] % outline["titles"].get(cid, cid) for cid in picked)
 
 
 def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id, *, neighbours,
                          pointer_view, notices, outline):
     """A folded pillar page (:attr:`~secondbrain.pagelines.PageSpec.folded`): breadcrumb, what the pillar covers and
-    the connected pillars, a table of contents in learning order (cards and representatives per section), then each
+    the connected pillars, a table of contents in learning order (cards per section, and its representatives when
+    ``[maps] representatives`` is on), then each
     section's heading, its why and its cards in a callout folded by default, then the previous and next pillar.
 
     Obsidian opens a page at its top when the reader comes back from a card; folded, the page is a few dozen lines
@@ -978,15 +989,14 @@ def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards
     text += [L["toc"], ""]
     for i, g in enumerate(groups, 1):
         head, label = heading(g)
-        text.append(L["toc_line"] % (i, _heading_link(head, label), len(g.items))
-                    + L["toc_reps"] % _representatives(g.items, outline))
+        text.append(L["toc_line"] % (i, _heading_link(head, label), len(g.items)) + _representatives(g.items, outline))
     text.append("")
     for g in groups:
         head, _ = heading(g)
         text += ["## " + head, ""]
         if g.why and not g.continued:
             text += ["_%s_" % g.why, ""]
-        text.append(L["fold"] % len(g.items) + L["toc_reps"] % _representatives(g.items, outline))
+        text.append(L["fold"] % len(g.items) + _representatives(g.items, outline))
         text += ["> " + line for line in _item_lines(g, p, ctx, moc_title, domain_to_moc, cards_by_id,
                                                       pointer_view, notices)]
         text.append("")
