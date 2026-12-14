@@ -205,6 +205,15 @@ class ExplainConfig:
 
 
 @dataclass(frozen=True)
+class GuideConfig:
+    #: The models that write and review the texts on the map pages and HOME (`sb guide`); unset, [explain.writer] and
+    #: [explain.reviewer], then [export.writer] and [export.reviewer], then [executor.producer] and
+    #: [executor.reviewer].
+    writer: 'EndpointConfig | None' = None
+    reviewer: 'EndpointConfig | None' = None
+
+
+@dataclass(frozen=True)
 class RegroupConfig:
     #: Share of sampled member cards another model family must file under the right new name, given only the names
     #: and their one-line why, before `sb regroup` adds a level a reader must choose at (new sibling pillars, a new
@@ -233,10 +242,16 @@ class MapsConfig:
     #: retrieval lost 13.9 points [-25.0, -2.8] with no way to tell which of the three did it; the representatives
     #: did not lower wrong clicks into a section. Set it from the reading that measures them apart.
     representatives: bool = False
+    #: Put the map's organisation paragraph (written by `sb guide`) on its map page, under its own heading. Off by
+    #: default: measured apart from the other changes of the same sample, the paragraph with the new scope lines saved
+    #: no tokens against the map page that only drops the old narrative, and the completion difference could not be
+    #: told. The paragraph is written and kept either way (`sb guide`), so turning it on needs no new model call.
+    organisation_paragraph: bool = False
 
     def __post_init__(self):
-        if not isinstance(self.representatives, bool):
-            raise ValueError('maps.representatives must be true or false')
+        for name in ('representatives', 'organisation_paragraph'):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f'maps.{name} must be true or false')
 
 
 @dataclass(frozen=True)
@@ -250,6 +265,7 @@ class Settings:
     ingest: IngestConfig = field(default_factory=IngestConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     explain: ExplainConfig = field(default_factory=ExplainConfig)
+    guide: GuideConfig = field(default_factory=GuideConfig)
     regroup: RegroupConfig = field(default_factory=RegroupConfig)
     maps: MapsConfig = field(default_factory=MapsConfig)
     card_language: str = 'en'         # en | zh (card headings and the text of generated pages)
@@ -280,7 +296,7 @@ def _dataclass(cls, values: dict, name: str):
 
 def parse(data: dict, *, source: Path | None = None) -> Settings:
     top = {'vault', 'layout', 'executor', 'review', 'model_families', 'ingest', 'cards',
-           'taxonomy', 'git', 'state_dir', 'export', 'explain', 'regroup', 'maps'}
+           'taxonomy', 'git', 'state_dir', 'export', 'explain', 'guide', 'regroup', 'maps'}
     unknown = sorted(set(data) - top)
     if unknown:
         raise ValueError(f'Unknown config sections or keys: {unknown}')
@@ -315,6 +331,12 @@ def parse(data: dict, *, source: Path | None = None) -> Settings:
         raise ValueError(f'Unknown [explain] keys: {sorted(explain)}')
     explain = ExplainConfig(**{role: _dataclass(EndpointConfig, value, f'explain.{role}')
                                for role, value in explain_models.items() if value})
+    guide = dict(_section(data, 'guide'))
+    guide_models = {role: guide.pop(role, None) for role in ('writer', 'reviewer')}
+    if guide:
+        raise ValueError(f'Unknown [guide] keys: {sorted(guide)}')
+    guide = GuideConfig(**{role: _dataclass(EndpointConfig, value, f'guide.{role}')
+                           for role, value in guide_models.items() if value})
     vault = data.get('vault')
     state = data.get('state_dir')
     return Settings(
@@ -327,6 +349,7 @@ def parse(data: dict, *, source: Path | None = None) -> Settings:
         ingest=_dataclass(IngestConfig, _ingest_keys(_section(data, 'ingest')), 'ingest'),
         export=export,
         explain=explain,
+        guide=guide,
         regroup=_dataclass(RegroupConfig, dict(_section(data, 'regroup')), 'regroup'),
         maps=_dataclass(MapsConfig, dict(_section(data, 'maps')), 'maps'),
         card_language=language,
@@ -515,6 +538,7 @@ reviews = "50_Reviews"
 data = "_data"
 articles = "60_Articles"  # where `sb export` writes articles
 entry_docs = []     # top-level notes whose generated blocks `sb docs` refreshes, e.g. ["Guide.md"]
+organisation = "ORGANISATION.md"  # how the vault is organised (written with the maps; HOME and map pages link it)
 
 [executor]
 default = "api"     # api | host
@@ -575,6 +599,8 @@ extra_reviewers = 0
 [maps]
 representatives = false      # name 2-3 representative cards per section on outline pillar pages (off: not measured
                              # apart from the other changes of the same sample; docs/configuration.md)
+organisation_paragraph = false  # the map's organisation paragraph (`sb guide`) on its map page (off: measured
+                                # apart, it saved no tokens; docs/configuration.md)
 
 [git]
 commit = false
@@ -588,6 +614,20 @@ mode = "sequential"          # sequential | parallel: write unit after unit, or 
 # model = "writer-model"
 # api_key_env = "SB_WRITER_API_KEY"
 # [export.reviewer]           # a model of a different family than the writer
+# kind = "anthropic"
+# base_url = "https://api.anthropic.com"
+# model = "reviewer-model"
+# api_key_env = "SB_REVIEWER_API_KEY"
+
+# The models that write and review the texts on the map pages and HOME (`sb guide`): what each pillar covers and
+# leaves to its siblings, its summary, the levels of its cards, the map's organisation paragraph, a scope line per
+# map on HOME. Unset: [explain.*], then [export.*], then [executor.producer] and [executor.reviewer].
+# [guide.writer]
+# kind = "openai"
+# base_url = "https://api.example.com/v1"
+# model = "writer-model"
+# api_key_env = "SB_WRITER_API_KEY"
+# [guide.reviewer]            # a model of a different family than the writer
 # kind = "anthropic"
 # base_url = "https://api.anthropic.com"
 # model = "reviewer-model"

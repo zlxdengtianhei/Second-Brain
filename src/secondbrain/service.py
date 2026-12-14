@@ -68,6 +68,8 @@ class Service:
         from .regroup import lookup as regroup_lookup
         for h in page_hints['over_line']:  # a page past a line: the regroup result, or the sb regroup command
             h.update(regroup_lookup(self.root, s, h, ptr_rows))
+        from . import guide
+        guide_report = guide.report(s, ptr_rows)
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
@@ -84,6 +86,14 @@ class Service:
                    if page_hints['over_line'] else {}),
                 **({'retire_hint': 'empty sections, pillar groups or pillars: `sb regroup --retire --apply` '
                                    'removes them'} if page_hints['retire'] else {}),
+                # the texts `sb guide` writes for the pages: how many are out of date or never written, and which
+                'guide': guide_report,
+                **({'guide_hint': 'texts on the map pages and HOME out of date or not written yet: `sb guide '
+                                  '--apply` writes only those (`sb guide --scan` lists them); until then the pages '
+                                  'show the pillars without them'} if guide_report['stale'] else {}),
+                **({'guide_unresolved_hint': 'texts the reviewer still revised after the repair rounds are kept '
+                                             'off the pages: `sb guide --all --apply` (with --domain or --pillar) '
+                                             'tries them again'} if guide_report['unresolved'] else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
                 **({'map_issues_hint': 'sb refresh lists each one'} if map_issues else {}),

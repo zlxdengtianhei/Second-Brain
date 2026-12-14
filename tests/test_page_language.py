@@ -8,7 +8,9 @@ pages stopped being cut by position (sections, pillar groups and the safety
 line, branch sb-ia-depth-20261212), and again when sectioned pillar pages past 25 items became outlines with a
 table of contents and folded sections, and grouped map pages got a table of contents (branch sb-form-v2-a; the
 fixture gained a long sectioned pillar for it, and the pages it had before changed only on map A's root page;
-recorded with ``[maps] representatives`` off, the default). The fixture is small, so these tests lower
+recorded with ``[maps] representatives`` off, the default); and again when the map root pages stopped showing the
+taxonomy's narrative and gained a line linking the organisation page, which the build now writes too (branch
+sb-form-v2-c; nothing else changed). The fixture is small, so these tests lower
 the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations
@@ -165,7 +167,9 @@ def test_entry_docs_are_empty_by_default(tmp_path):
     assert VaultLayout().entry_docs == ()
     files = home_and_docs(tmp_path, 'en')
     assert set(files) == {'HOME.md'}
-    assert '[[' not in files['HOME.md'].split('## Maps')[0]  # no doc links (and no review page yet)
+    head = files['HOME.md'].split('## Maps')[0]
+    # no doc links (and no review page yet): only the organisation page, linked under the title
+    assert head.count('[[') == 1 and '\nRead first: [[ORGANISATION|How this vault is organised]]' in head
 
 
 @pytest.mark.parametrize('language, name, title', [

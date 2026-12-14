@@ -1,4 +1,4 @@
-"""Controller for the maintenance jobs: classify, taxonomy, move, domain create.
+"""Controller for the maintenance jobs: classify, taxonomy, move, domain create, explain, regroup, guide.
 
 Each job runs produce → independent review → (bounded repair) → apply. Model
 calls go through an :class:`~secondbrain.executors.Executor`; this module only
@@ -93,6 +93,10 @@ def _spec(kind: str) -> KindSpec:
     if kind == 'explain':
         from . import explain as m
         return KindSpec('explain_write.md', 'explain_review.md', m.SCHEMA, m.REVIEW_SCHEMA,
+                        m.validate, m.apply, m.check_review)
+    if kind == 'guide':
+        from . import guide as m
+        return KindSpec('guide_write.md', 'guide_review.md', m.SCHEMA, m.REVIEW_SCHEMA,
                         m.validate, m.apply, m.check_review)
     if kind == 'regroup':
         from . import regroup as m

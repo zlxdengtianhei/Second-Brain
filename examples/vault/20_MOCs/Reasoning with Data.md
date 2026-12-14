@@ -5,9 +5,7 @@ BC-list-note-field: down
 
 _This map covers: statistics | 4 generated pages, this one included_
 
-## Narrative
-
-Data mix signal with chance and bias. Probability tells us how to update beliefs, sampling decides what the data can say, and inference states how sure we can be.
+Read first: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## Pillars
 

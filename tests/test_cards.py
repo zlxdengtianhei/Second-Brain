@@ -94,7 +94,9 @@ def test_title_rules(title, ok):
 def test_moc_domain_and_pillar_pages_carry_breadcrumbs_field(tmp_path):
     root = build_vault(tmp_path)
     projection = build_mocs(read_snapshot(root))
-    pages = {p: b.decode('utf-8') for p, b in projection.files.items() if p.endswith('.md')}
+    pages = {p: b.decode('utf-8') for p, b in projection.files.items()
+             if p.endswith('.md') and p.startswith('20_MOCs/')}
+    assert 'ORGANISATION.md' in projection.files  # a standalone page, as HOME: no breadcrumbs field
     assert f'20_MOCs/{MOC}.md' in pages and any(p.startswith(f'20_MOCs/{MOC}/') for p in pages)
     for path, text in pages.items():
         assert text.startswith('---\nBC-list-note-field: down\n---\n# '), path

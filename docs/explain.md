@@ -139,6 +139,58 @@ pillar that had no cards before stays. When a page the program does not write st
 removes or renumbers, nothing is written and the result names the files. `sb relocate` moves cards to another
 domain; `sb domcreate` makes a new domain and removes, in the same transaction, the pillars its moves leave empty.
 
+## Texts on the pages: `sb guide`
+
+A reader (a person in Obsidian, or an agent reading the Markdown for one card) chooses at each page where to go next.
+`sb guide` writes the short texts that make the choice easy, and keeps each with the fingerprint of what it was
+written from, so only texts that no longer match are written again:
+
+- **per pillar**: what it leaves to its sibling pillars and which siblings hold it (`not`, `not_to`), and a summary
+  of two or three sentences (the order its sections build on each other). The pillar's `why` stays the "covers" text.
+  A map page's pillar line reads `NN·name (n cards) · covers: <why>; not: <not> (<siblings>)`; the pillar page opens
+  with *covers / not here* (the siblings linked) and the summary. Two pillars made by one split name each other: the
+  second one written is told that the first names it and must name it back.
+- **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section where no relation
+  does (until a card has one it counts as 3).
+- **per map**: a paragraph on how the map is organised. It is written and kept; it is on the map page only with
+  `[maps] organisation_paragraph` (off by default).
+- **per map on HOME**: one line on what it covers and how it differs from the maps near it, after its count.
+
+The map pages no longer show the taxonomy's narrative: written for the pillars of its time, it no longer matched them
+after splits. It stays in the taxonomy for `sb curate`, `sb explain` and `sb export`. HOME and every map page link, in one line
+under the title, the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
+lines, splits and the learning order work, how to find a card and what an agent reads first, and per map the reason of
+its latest split. A template writes it with the map pages; no model does.
+
+The texts are kept in `_data/secondbrain/guide/<map>.json` and `_home.json`, not in the taxonomy (`sb curate`
+replaces a taxonomy's pillars whole). A pillar's texts are current while its name, why, section names and its
+siblings' names and whys are as they were written from, and its cards overlap the old ones by 0.8 or more (Jaccard),
+so an ingest of a few cards does not make them be written again; a card's level while its title and first sentence
+are; a map's paragraph while its pillars, groups and the tens of their card counts are; a HOME line while the map's
+questions and pillar names are. A page shows only current texts; one out of date, or never written, leaves the page
+as it would be without it.
+
+```sh
+sb guide --scan                       # what is out of date or never written; no model call
+sb guide                              # the jobs a run would do; no model call
+sb guide --apply                      # write them: the pillars, then each map's paragraph, then HOME
+sb guide --domain <d> --apply         # only that domain's map and its HOME line
+sb guide --pillar <p> --all --apply   # write that pillar's texts again, current or not
+```
+
+One job per pillar (its sections, its cards' titles and first sentences, the order relations between them, its
+siblings), one per map, one for HOME. The program checks each answer (lengths, `not_to` names sibling pillars of the
+same map, a split sibling that names this pillar is named back, every card levelled once from 1 to 5, no card id and
+no link in the texts, one HOME line per map). A reviewer of another model family judges each item; a revised item goes
+back to the writer while `[review] max_repair_rounds` last, and one still revised is kept off the pages and listed
+(`sb status` → `guide.unresolved`; `sb guide --all --apply` tries it again). Each job writes its texts, the guide file
+and the pages they change in one transaction. The writer and reviewer are `[guide.writer]` and `[guide.reviewer]`,
+else those of `[explain.*]`, `[export.*]`, `[executor.*]`.
+
+`sb status` reports `guide.stale` (the items out of date) and `guide.unresolved`. After `sb regroup --apply` changes a
+map, the same command runs `sb guide` on that map with the guide models; with `--plan` it says what is out of date and
+the command to run.
+
 ## The graph of pillars
 
 A card sits under one pillar, so the pillars of a map form a list. The relations of the cards cross pillars and

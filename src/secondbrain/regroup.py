@@ -1506,11 +1506,29 @@ def run(
     plan_spec: dict | None = None,
     apply_changes: bool = False,
     require_review: bool = True,
+    guide_writer=None,
+    guide_reviewer=None,
 ) -> dict:
     """Closed-loop regroup entry point: freeze evidence -> obtain/validate plan -> smell check -> execute.
 
     ``smell`` is the executor of the name smell check (another family than ``producer``); without it the reviewer
-    is used, then the configured reviewer."""
+    is used, then the configured reviewer. After a change of a map's structure is applied, the `sb guide` texts it
+    made out of date are written in the same call with ``guide_writer`` and ``guide_reviewer``
+    (:func:`secondbrain.guide.follow_regroup`); without them the result only says what is out of date (``guide``)."""
+    out = _run(root, domain=domain, pillar=pillar, map_page=map_page, home=home, producer=producer,
+               reviewer=reviewer, smell=smell, plan_spec=plan_spec, apply_changes=apply_changes,
+               require_review=require_review)
+    summary = out.get('regroup') if isinstance(out.get('regroup'), dict) else out
+    if apply_changes and out.get('status') == 'applied' and summary.get('domain') \
+            and summary.get('decision') in {'section', 'split_pillars', 'new_domain'}:
+        from . import guide
+        out = {**out, 'guide': guide.follow_regroup(Path(root), summary, producer=guide_writer,
+                                                    reviewer=guide_reviewer)}
+    return out
+
+
+def _run(root, *, domain, pillar, map_page, home, producer, reviewer, smell, plan_spec, apply_changes,
+         require_review) -> dict:
     root = Path(root)
     state = prepare(root, domain=domain, pillar=pillar, map_page=map_page, home=home)
     job_id = state['job_id']

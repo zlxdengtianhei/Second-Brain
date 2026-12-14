@@ -5,9 +5,7 @@ BC-list-note-field: down
 
 _This map covers: learning | 4 generated pages, this one included_
 
-## Narrative
-
-Memories fade in a predictable way, and working memory can hold only a few things at once. Study methods that respect these limits, such as spaced reviews and recalling instead of rereading, make knowledge last.
+Read first: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## Pillars
 

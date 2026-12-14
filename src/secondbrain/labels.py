@@ -31,7 +31,6 @@ MOC = {
         'back_to_root': '回域入口',
         'covers': '_本 MOC 覆盖：%s ｜ 生成页 %d（含本页）_',
         'domain_sep': '、',
-        'narrative': '## 叙事',
         'pillars': '## 支柱',
         'pillar_line': '- %s（%d 卡）',
         'pages': '　分页：',
@@ -87,7 +86,6 @@ MOC = {
         'back_to_root': 'Back to the map',
         'covers': '_This map covers: %s | %d generated pages, this one included_',
         'domain_sep': ', ',
-        'narrative': '## Narrative',
         'pillars': '## Pillars',
         'pillar_line': '- %s (cards: %d)',
         'pages': ' · pages: ',
@@ -538,6 +536,119 @@ def export(lang: str | None = None) -> dict:
 def pages(lang: str | None = None) -> dict:
     """HOME, entry block and review page text for ``lang`` (default: configured)."""
     return PAGES[lang or language()]
+
+
+#: The text the pages take from `sb guide` (:mod:`secondbrain.guide`), and the organisation page. A table of its own:
+#: the recorded map pages of :data:`MOC` carry none of it (a map without a guide file renders as before).
+#: The full stops a text may end with, in either language: dropped where it is joined to another text.
+FULL_STOPS = '。.'
+
+GUIDE = {
+    'zh': {
+        'org_alias': '这个库怎样组织',
+        'org_link': '先读一页：[[%s|%s]]（几层各是什么、支柱怎样拆、学习顺序怎样排、找卡从哪走、agent 读页先看哪几行）',
+        'row_scope': '· 讲：%s；别于%s',
+        'row_not': '· 别于%s',
+        'row_to': '（%s）',
+        'name_sep': '、',
+        'page_not': '**不讲：**%s',
+        'page_to': '（去 %s）',
+        'scope_sep': '　',
+        'org_heading': '## 组织思路',
+        'org_stale': '_组织思路待更新：运行 `sb guide --apply`。_',
+        'home_scope': ' · %s',
+        'org_page': [
+            '# {title}', '',
+            '_本页由 `sb` 按模板生成，讲引擎怎样组织这些页面；随引擎版本变，不随卡片变。_', '',
+            '## 四层', '',
+            '- **首页**（[[{home}]]）：按大类分组列出各领域，每个领域后面一句范围说明。',
+            '- **领域页**（每个领域一页）：每个支柱一行，写它讲什么、别于哪几个兄弟支柱；支柱多时分组，页首有目录。',
+            '- **支柱页**：一个支柱一页；卡多时页首放目录，各节折叠，节标题下一句总领。',
+            '- **卡**：一张卡讲一个概念。', '',
+            '## 几条线', '',
+            '- 支柱页多于 {fold} 项、至少两节时，各节折叠，页首放目录。',
+            '- 一节多于 {group} 项时再分节；领域页多于 {map_items} 个支柱时分组；首页一组多于 {home_items} 个领域时再分组。',
+            '- 支柱多于 {split} 张、已经分节时，可以按内容拆成兄弟支柱。', '',
+            '## 支柱怎样拆', '',
+            '拆分要讲清两件事：这几节为什么在一起，和兄弟支柱在内容上有什么不同。'
+            '说不出内容上的差别，或几节是同一件事的几段（一段长证明、一个流程的前后步），就不拆，留成分节。不按长度切页。', '',
+            '## 学习顺序', '',
+            '节内的卡按关系排：一张卡依赖、属于、举例或测试另一张时，另一张在前；关系定不了时按深浅（入门的在前），'
+            '再按本节有多少张卡建立在它上面（多的在前）。节的次序照分类文件，关系明显相反时由程序调整。', '',
+            '## 找卡怎样走', '',
+            '首页看范围说明选领域，领域页看每个支柱那一行选支柱，支柱页看目录选节，点开那一节找卡。'
+            '从卡返回时 Obsidian 回到页顶，各节仍收着，点开刚才那一节接着看。', '',
+            '## agent 读页先看哪几行', '',
+            '首页每个领域后面的范围说明；领域页每个支柱那一行的“讲……；别于……”；支柱页的“讲／不讲”、总述与目录。'
+            '折叠不省 agent 读原文的字：直接读 Markdown 时，收起的卡行照样读到。', '',
+            '## 各领域', '',
+        ],
+        'org_map': '- [[{path}|{title}]]',
+        'org_split': '（最近一次拆分：{split}）',
+        'org_split_one': '「{name}」：{apart}',
+        'org_split_sep': '；',
+    },
+    'en': {
+        'org_alias': 'How this vault is organised',
+        'org_link': 'Read first: [[%s|%s]] (what each level is, how pillars split, the learning order, where to start '
+                    'finding a card, what an agent reads first)',
+        'row_scope': ' · covers: %s; not: %s',
+        'row_not': ' · not: %s',
+        'row_to': ' (%s)',
+        'name_sep': ', ',
+        'page_not': '**Not here:** %s',
+        'page_to': ' (see %s)',
+        'scope_sep': ' · ',
+        'org_heading': '## How this map is organised',
+        'org_stale': '_The organisation paragraph is out of date: run `sb guide --apply`._',
+        'home_scope': ' · %s',
+        'org_page': [
+            '# {title}', '',
+            '_Written by `sb` from a template: how the engine organises these pages. It changes with the engine, '
+            'not with the cards._', '',
+            '## Four levels', '',
+            '- **Home** ([[{home}]]): the domains in groups, each with one line on what it covers.',
+            '- **Map page** (one per domain): one line per pillar, what it covers and which sibling pillars it is not; '
+            'many pillars stand in groups, with a table of contents at the top.',
+            '- **Pillar page**: one per pillar; a long one opens with a table of contents and folds its sections, each '
+            'with one line on what it holds.',
+            '- **Card**: one concept per card.', '',
+            '## The lines', '',
+            '- A pillar page of more than {fold} items and at least two sections folds its sections under a table of '
+            'contents.',
+            '- A section of more than {group} items is sectioned again; a map page of more than {map_items} pillars is '
+            'grouped; a home group of more than {home_items} domains is grouped again.',
+            '- A sectioned pillar of more than {split} cards may be split by content into sibling pillars.', '',
+            '## How pillars split', '',
+            'A split says two things: why these sections stand together, and how the content differs from the sibling '
+            'pillars. When no difference of content can be said, or the sections are parts of one thing (a long '
+            'proof, the steps of one process), the pillar stays whole, in sections. Pages are not cut by length.', '',
+            '## Learning order', '',
+            'The cards of a section follow their relations: a card another depends on, is part of, is an example of '
+            'or tests comes first; where no relation decides, the level (first steps first), then how many cards of '
+            'the section build on it (more first). Sections keep the taxonomy order unless the relations clearly say '
+            'otherwise.', '',
+            '## Finding a card', '',
+            'On Home pick the domain by its line; on the map page the pillar by its line; on the pillar page the '
+            'section by the table of contents; open the section. Back from a card, Obsidian shows the top of the page '
+            'with the sections still folded: open the same section again.', '',
+            '## What an agent reads first', '',
+            'The line after each domain on Home; the "covers ...; not ..." of each pillar on its map page; the covers '
+            'and not lines, the summary and the table of contents of a pillar page. Folding saves an agent nothing: '
+            'reading the Markdown, it reads the folded card lines too.', '',
+            '## The domains', '',
+        ],
+        'org_map': '- [[{path}|{title}]]',
+        'org_split': ' (latest split: {split})',
+        'org_split_one': '"{name}": {apart}',
+        'org_split_sep': '; ',
+    },
+}
+
+
+def guide(lang: str | None = None) -> dict:
+    """The text the pages take from `sb guide`, and the organisation page, for ``lang`` (default: configured)."""
+    return GUIDE[lang or language()]
 
 
 #: Default one-sentence overlap notice text (:func:`secondbrain.membership.overlap_notice`).

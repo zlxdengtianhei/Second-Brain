@@ -6,16 +6,24 @@ read-only :class:`~secondbrain.vault.Snapshot` into a purely byte-level
 It never writes to disk, never calls a model and never edits the curation YAML.
 
 The pages mirror the curation taxonomy (``20_MOCs/_pillars/<MOC title>.yaml``)
-read-only: the root page carries the narrative, the pillar/topic entries with
-card counts and the cross-MOC bridges; pillar pages list cards per topic; a
-residual section holds every card that is not yet classified into a valid
-(pillar, topic) pair, so no input card ever disappears.
+read-only: the root page carries the pillar/topic entries with card counts and
+the cross-MOC bridges (the taxonomy's narrative stays in the taxonomy for
+`sb curate`, `sb explain` and `sb export`; it is not on the page); pillar pages list cards
+per topic; a residual section holds every card that is not yet classified into
+a valid (pillar, topic) pair, so no input card ever disappears. The texts
+`sb guide` wrote (:mod:`secondbrain.guide`) join the pages when they are
+current: what each pillar leaves to its siblings, its summary, the levels that
+order its cards, the map's organisation paragraph (``[maps]
+organisation_paragraph``); without them a page is as it was.
 
 Design notes relevant to consumers:
 
-* ``Projection.files`` contains **only** generated markdown under ``20_MOCs``
-  (root ``20_MOCs/<title>.md`` plus ``20_MOCs/<title>/NN<stem>--NN.md`` pages).
-  Store writes these; nothing else (old pages, HOME) is touched here.
+* ``Projection.files`` contains generated markdown under ``20_MOCs``
+  (root ``20_MOCs/<title>.md`` plus ``20_MOCs/<title>/NN<stem>--NN.md`` pages)
+  and the organisation page (``[layout] organisation``, from a template:
+  :func:`secondbrain.projections.org_page`), which every map page links in
+  its first lines. Store writes these; nothing else (old pages, HOME) is
+  touched here.
 * A MOC is rebuilt atomically: an ``affected_domains`` entry expands to every
   domain that shares that MOC (so editing a card of ``attention`` rebuilds the
   MOC also used by ``transformer``).
@@ -445,12 +453,13 @@ def _parts(groups, cap):
     return parts
 
 
-def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None):
+def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None):
     """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics), then the
     members in no section. Section ids that are not members, or repeat, are issues and are skipped. The cards of a
     section are in learning order (:func:`secondbrain.ordering.order_cards` over ``cards``, ties by ``rank``), and the
     sections keep the taxonomy's order unless relations say strongly otherwise
-    (:func:`secondbrain.ordering.check_order`; each move is appended to ``fixes``)."""
+    (:func:`secondbrain.ordering.check_order`; each move is appended to ``fixes``). ``levels`` are the current
+    card levels `sb guide` wrote (missing: 3)."""
     cards = cards or {}
     valid = set(home_ids) | set(ptr_ids)
     groups, placed = [], set()
@@ -472,7 +481,7 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
                 else:
                     placed.add(cid)
                     ids.append(cid)
-            ids, cycles = ordering.order_cards(ids, cards, rank=rank)
+            ids, cycles = ordering.order_cards(ids, cards, levels=levels, rank=rank)
             for issue in cycles:
                 issues.append({**issue, "moc": moc_title, "pillar": p.name, "section": s["name"]})
             groups.append(Group(s["name"], tuple(ids), "section", s["why"]))
@@ -512,7 +521,7 @@ def _map_groups(tax, residual_total):
 _ISSUE_WHERE = ("moc", "domain", "pillar", "group", "section", "card")
 
 
-def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues):
+def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
     """What the pages of one map list, before any of it is rendered: the cards in learning order, the taxonomy, the
     pointers by pillar, the unclassified and invalid cards, and the :class:`~secondbrain.pagelines.PageSpec` of every
     page (root page first, then pillar pages by order, then residual pages)."""
@@ -569,7 +578,7 @@ def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues):
         topic_of = {c.id: c.fm.get("topic") for c in buckets.get(p.name, ())}
         ptr_ids = [r.get('into') for r in here_pointers.get(p.name, ())]
         groups = _pillar_groups(p, home, ptr_ids, order_rank, topic_of, moc_title, issues,
-                                cards=member_cards_by_id, fixes=order_fixes)
+                                cards=member_cards_by_id, fixes=order_fixes, levels=levels)
         folded = folds(groups)
         parts, cut_sections = _parts_by_section(groups, SAFETY_ITEMS)
         if len(parts) > 1:
@@ -634,6 +643,94 @@ def page_plan(snapshot, *, pointers=None, domains=None):
     return out
 
 
+def _shape(snapshot, moc_title, moc_domains, pointers):
+    """What :mod:`secondbrain.guide` writes its texts from, for one map: ``{map, domains, questions, groups,
+    pillars: [{name, why, order, group, sections: [{name, why, cards}], members}]}``. ``members`` are the pillar's
+    classified home cards and the cards pointers mount on it. Pure."""
+    tax = _taxonomy_structure(snapshot.taxonomies.get(moc_title), moc_title, [])
+    doms = set(moc_domains)
+    buckets = {}
+    for cid in sorted(snapshot.cards):
+        card = snapshot.cards[cid]
+        if card.domain in doms and _classify(card, tax.pillar_topics)[0] == "classified":
+            buckets.setdefault(card.fm["pillar"], []).append(cid)
+    mounted = {}
+    for row in pointers or ():
+        if row.get("domain") in doms and isinstance(row.get("into"), str):
+            mounted.setdefault(row.get("pillar"), []).append(row["into"])
+    meta = (snapshot.catalog or {}).get("domains") or {}
+    return {
+        "map": moc_title, "domains": list(moc_domains),
+        "questions": [meta[d].get("question") or "" for d in moc_domains if isinstance(meta.get(d), dict)],
+        "groups": [{"name": g["name"], "why": g["why"]} for g in tax.groups],
+        "pillars": [{"name": p.name, "why": p.why, "order": p.order, "group": p.group,
+                     "sections": [{"name": sec["name"], "why": sec["why"], "cards": list(sec["cards"])}
+                                  for sec in p.sections],
+                     "members": sorted(set(buckets.get(p.name, ())) | set(mounted.get(p.name, ())))}
+                    for p in tax.pillars],
+    }
+
+
+def map_shapes(snapshot, *, pointers=None, maps=None):
+    """:func:`_shape` of every map (those titled in ``maps`` when given), by title. Pointers from the vault when not
+    given."""
+    catalog = snapshot.catalog if isinstance(snapshot.catalog, dict) else {}
+    moc_to_domains = {}
+    for slug, meta in (catalog.get("domains") or {}).items():
+        moc = meta.get("moc") if isinstance(meta, dict) else None
+        if isinstance(moc, str) and moc:
+            moc_to_domains.setdefault(moc, []).append(slug)
+    if pointers is None:
+        from . import pointers as pointer_store
+        pointers = pointer_store.load(snapshot.root) if getattr(snapshot, 'root', None) else []
+    rows = [r for r in pointers if r.get('kind') == 'pointer']
+    return [_shape(snapshot, moc, sorted(moc_to_domains[moc]), rows) for moc in sorted(moc_to_domains)
+            if maps is None or moc in maps]
+
+
+def _guide_view(snapshot, moc_title, moc_domains, pointers):
+    """The current `sb guide` texts of one map (:func:`secondbrain.guide.map_view`)."""
+    from . import guide
+    doc = ((getattr(snapshot, "guides", None) or {}).get("maps") or {}).get(moc_title) or {}
+    if not doc:
+        return {"pillars": {}, "levels": {}, "org": None, "org_stale": False}
+    shape = _shape(snapshot, moc_title, moc_domains, pointers)
+    return guide.map_view(doc, shape, snapshot.cards, guide._language(snapshot))
+
+
+def _layout_of(snapshot):
+    from . import layout as layouts
+    lay = getattr(snapshot, "layout", None)
+    if lay is not None:
+        return lay
+    return layouts.of(snapshot.root) if getattr(snapshot, "root", None) is not None else layouts.VaultLayout()
+
+
+def org_link(lay):
+    """The first line of a map page and HOME: the organisation page, linked (``[layout] organisation``)."""
+    G = labels.guide()
+    return G["org_link"] % (lay.organisation[:-3], G["org_alias"])
+
+
+def _scope_suffix(why, scope):
+    """What a pillar line of a map page says after its count when `sb guide` wrote the pillar's scope: what it covers
+    (its why) and what it leaves to which siblings; nothing without a scope."""
+    if not scope or not scope.get("not"):
+        return ""
+    G = labels.guide()
+    names = scope.get("not_to") or []
+    to = G["row_to"] % G["name_sep"].join(names) if names else ""
+    why = _without_stop(why or "")
+    return (G["row_scope"] % (why, _without_stop(scope["not"])) if why else
+            G["row_not"] % _without_stop(scope["not"])) + to
+
+
+def _without_stop(text):
+    """``text`` without the full stops at its end (:data:`secondbrain.labels.FULL_STOPS`), so that a text joined to
+    another does not read a full stop and a semicolon in a row."""
+    return text.rstrip().rstrip(labels.FULL_STOPS).rstrip()
+
+
 # --------------------------------------------------------------------------
 # Rendering
 # --------------------------------------------------------------------------
@@ -694,19 +791,29 @@ def _render_residual(moc_title, spec, notes, root_rel, ctx, domain_to_moc, cards
     return "\n".join(text) + "\n"
 
 
-def _render_root(moc_title, moc_domains, narrative, spec, pillar_meta, pillar_counts,
+def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
                  pillar_links, residual_links, residual_total, bridges,
-                 root_rel, flat_page_links, links_between=(), pillar_pointer_counts=None, part_labels=None):
+                 root_rel, flat_page_links, links_between=(), pillar_pointer_counts=None, part_labels=None,
+                 guide=None, org_line=None):
+    """A map's root page. The taxonomy's narrative is not shown (it was written for pillars that have changed
+    since; it stays in the taxonomy for `sb curate`, `sb explain` and `sb export`). ``guide`` is the map's current
+    `sb guide` texts (:func:`_guide_view`); ``org_line`` the link to the organisation page."""
+    from . import config
     L = labels.moc()
+    G = labels.guide()
+    guide = guide or {}
+    scopes = guide.get("pillars") or {}
     ptr_counts = pillar_pointer_counts or {}
     text = [BC_FRONTMATTER + "# %s" % moc_title, ""]
     text.append(L["covers"] % (L["domain_sep"].join(moc_domains), len(flat_page_links) + 1))
     text.append("")
-    if narrative:
-        text.append(L["narrative"])
-        text.append("")
-        text.append(narrative)
-        text.append("")
+    if org_line:
+        text += [org_line, ""]
+    if config.active().maps.organisation_paragraph:
+        if guide.get("org"):
+            text += [G["org_heading"], "", guide["org"], ""]
+        elif guide.get("org_stale"):
+            text += [G["org_stale"], ""]
     headed = spec.headings > 0
     if headed:  # a grouped map page opens with its groups, each with its pillars and cards
         text += [L["map_toc"], ""]
@@ -737,6 +844,7 @@ def _render_root(moc_title, moc_domains, narrative, spec, pillar_meta, pillar_co
                 line = labels.overlap()["pillar_line_with_pointers"] % (l0, count + ptr_n, ptr_n)
             else:
                 line = L["pillar_line"] % (l0, count)
+            line += _scope_suffix(pillar_meta[name].why, scopes.get(name))
             if len(links) > 1:
                 names = (part_labels or {}).get(name) or ["p%d" % i for i in range(1, len(links) + 1)]
                 line += L["pages"] + " · ".join(_link(p, n) for p, n in zip(links, names))
@@ -788,7 +896,8 @@ def _render_root(moc_title, moc_domains, narrative, spec, pillar_meta, pillar_co
 def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=None, pointers=(), overlap=None):
     from . import membership
     domain_set = set(moc_domains)
-    plan = _plan_moc(snapshot, moc_title, moc_domains, pointers, issues)
+    gview = _guide_view(snapshot, moc_title, moc_domains, pointers)
+    plan = _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=gview["levels"])
     cards, tax, root_rel = plan["cards"], plan["tax"], plan["root_rel"]
     graph = graph or PillarGraph(snapshot, pointers=pointers)
     lang = labels.language()
@@ -842,10 +951,16 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
             outline = {"pointed": pointed, "titles": titles if pointed is not None else {}, "group": p.group,
                        "siblings": [None if n is None else _link(first_page[n], "%02d·%s" % (pillar_meta[n].order, n))
                                     for n in near]}
+        texts = gview["pillars"].get(p.name) or {}
+        scope = None
+        if texts.get("not"):
+            links = [_link(first_page[n], "%02d·%s" % (pillar_meta[n].order, n))
+                     for n in texts.get("not_to") or [] if n in first_page]
+            scope = {"not": texts["not"], "links": links}
         text = _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id,
                                    neighbours=graph.neighbours(moc_title, p.name),
                                    pointer_view=pointer_view.get(p.name, {}), overlap_notices=card_notices,
-                                   outline=outline)
+                                   outline=outline, scope=scope, summary=texts.get("summary"))
         files[spec.path] = text.encode("utf-8")
         pillar_links.setdefault(p.name, []).append(spec.path)
         pillar_part_labels.setdefault(p.name, []).append(spec.part_label or "p%d" % spec.part)
@@ -865,11 +980,12 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
         flat.append(_PageLink("%s #%d" % (L["residual"], spec.part), spec))
 
     residual_total = len(plan["missing"]) + len(plan["invalid"])
-    root_text = _render_root(moc_title, moc_domains, tax.narrative, root_spec, pillar_meta, pillar_counts,
+    root_text = _render_root(moc_title, moc_domains, root_spec, pillar_meta, pillar_counts,
                              pillar_links, residual_links, residual_total, tax.bridges, root_rel,
                              [(pl.label, pl.spec.path) for pl in flat],
                              links_between=graph.lines(moc_title),
-                             pillar_pointer_counts=pillar_pointer_counts, part_labels=pillar_part_labels)
+                             pillar_pointer_counts=pillar_pointer_counts, part_labels=pillar_part_labels,
+                             guide=gview, org_line=org_link(_layout_of(snapshot)))
     files[root_rel] = root_text.encode("utf-8")
 
     def page_metrics(spec, label, text):
@@ -954,8 +1070,25 @@ def _representatives(ids, outline):
     return L["toc_reps"] % L["rep_sep"].join(L["rep"] % outline["titles"].get(cid, cid) for cid in picked)
 
 
+def _scope_lines(p, scope, summary, *, label):
+    """The first lines of a pillar page after its title: what it covers (``label`` % why), what it leaves to which
+    siblings, linked (``scope`` from `sb guide`), then its summary."""
+    G = labels.guide()
+    out = []
+    covers = label % p.why if p.why else ""
+    if scope:
+        not_line = G["page_not"] % _without_stop(scope["not"]) + (G["page_to"] % G["name_sep"].join(scope["links"])
+                                                   if scope["links"] else "")
+        out += [(covers + G["scope_sep"] if covers else "") + not_line, ""]
+    elif covers:
+        out += [covers, ""]
+    if summary:
+        out += [summary, ""]
+    return out
+
+
 def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id, *, neighbours,
-                         pointer_view, notices, outline):
+                         pointer_view, notices, outline, scope=None, summary=None):
     """A folded pillar page (:attr:`~secondbrain.pagelines.PageSpec.folded`): breadcrumb, what the pillar covers and
     the connected pillars, a table of contents in learning order (cards per section, and its representatives when
     ``[maps] representatives`` is on), then each
@@ -971,8 +1104,8 @@ def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards
     text += [L["breadcrumb_sep"].join(crumbs), ""]
     if spec.parts > 1:
         text += [L["pillar_page"] % (spec.part, spec.parts), ""]
-    if p.why and first:
-        text += [L["covers_what"] % p.why, ""]
+    if first:
+        text += _scope_lines(p, scope, summary, label=L["covers_what"])
     if neighbours and first:
         G = labels.moc_graph()
         text.append(G["pillar_neighbours"] % G["neighbour_sep"].join(
@@ -1019,7 +1152,7 @@ def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards
 
 
 def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id, *, neighbours=None,
-                        pointer_view=None, overlap_notices=None, outline=None):
+                        pointer_view=None, overlap_notices=None, outline=None, scope=None, summary=None):
     """One pillar page: why, related pillars and pointers on the first part, then the groups of the page plan (a
     heading per section or topic; the members in no section under their own heading only beside other headings).
     A folded page (``outline`` given) is :func:`_render_outline_page`."""
@@ -1029,14 +1162,16 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
     if outline is not None:
         return _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_by_id,
                                     neighbours=neighbours, pointer_view=pointer_view, notices=notices,
-                                    outline=outline)
+                                    outline=outline, scope=scope, summary=summary)
     first = spec.part == 1
     text = [BC_FRONTMATTER + "# %s · %s" % (moc_title, p.name)
             + (" · %s" % spec.part_label if spec.part_label else ""), ""]
     if spec.parts > 1:
         text.append(L["pillar_page"] % (spec.part, spec.parts))
         text.append("")
-    if p.why and first:
+    if first and (scope or summary):  # with `sb guide` texts: covers, not here, summary
+        text += _scope_lines(p, scope, summary, label=L["covers_what"])
+    elif p.why and first:
         text.append(p.why)
         text.append("")
 
@@ -1304,6 +1439,11 @@ def build_mocs(snapshot, *, affected_domains=None, pointers=None):
         seen.add(key)
         deduped.append(it)
     issues = deduped
+
+    if moc_to_domains:  # the organisation page every map page links in its first lines
+        from .projections import org_page
+        lay = _layout_of(snapshot)
+        files[lay.organisation] = org_page(snapshot, lay).encode("utf-8")
 
     mocs_out = {}
     for moc in sorted(scoped):

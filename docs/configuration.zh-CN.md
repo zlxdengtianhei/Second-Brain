@@ -32,6 +32,7 @@ reviews = "50_Reviews"
 data = "_data"
 articles = "60_Articles"  # `sb export` 写文章的目录
 entry_docs = []     # 顶层笔记，`sb docs` 刷新其中生成的区块，例如 ["Guide.md"]
+organisation = "ORGANISATION.md"  # 说明这个库怎样组织的页，和地图页一起生成
 
 [executor]
 default = "api"     # api | host
@@ -88,6 +89,7 @@ extra_reviewers = 0
 
 [maps]
 representatives = false      # 大纲支柱页上每节是否写代表卡
+organisation_paragraph = false  # 领域页上是否放 `sb guide` 写的组织思路一段
 
 [git]
 commit = false
@@ -96,6 +98,7 @@ commit = false
 mode = "sequential"          # sequential | parallel
 # [export.writer] 和 [export.reviewer]：写文章和复核文章的模型（docs/export.zh-CN.md）
 # [explain.writer] 和 [explain.reviewer]：写下钻讲解和复核讲解的模型（docs/explain.zh-CN.md）
+# [guide.writer] 和 [guide.reviewer]：写和复核地图页、HOME 上说明文字的模型（sb guide）
 ```
 
 ## 配置项
@@ -122,6 +125,7 @@ mode = "sequential"          # sequential | parallel
 | `data` | `_data` | 登记表、领域目录（catalog）、复习日志 |
 | `articles` | `60_Articles` | `sb export` 写出的文章：生成的视图，不是知识卡（[export.zh-CN.md](export.zh-CN.md)） |
 | `home` | `HOME.md` | 生成的首页 |
+| `organisation` | `ORGANISATION.md` | 说明这个库怎样组织的页（几层各是什么、几条线、支柱怎样拆、学习顺序、找卡从哪走、agent 读页先看哪几行），和地图页一起按模板生成；HOME 和每个领域页在页首一行链接它。中文库可以叫 `这个库怎样组织.md` |
 | `entry_docs` | 无 | 手写的顶层笔记，`sb docs` 刷新其中生成的区块，例如 `["Guide.md"]`。区块最后一行说明 `sb` 只写这个区块，笔记其他地方提到的命令不是 `sb` 的命令 |
 | `extra_dirs` | 无 | 另外计入首页目录表的顶层目录（也计入可选的 `kb-dirs` 区块） |
 
@@ -203,6 +207,8 @@ mode = "sequential"          # sequential | parallel
 | `[export.reviewer]` | 无 | 复核文章的模型，配置项相同。没设时用 `[executor.reviewer]`。API 模式下它必须和写作者属于不同模型家族。 |
 | `[explain.writer]` | 无 | 写下钻讲解的模型（`sb explain`，[explain.zh-CN.md](explain.zh-CN.md)），配置项同端点。没设时用 `[export.writer]`，再没有用 `[executor.producer]`。 |
 | `[explain.reviewer]` | 无 | 复核讲解的模型。没设时用 `[export.reviewer]`，再没有用 `[executor.reviewer]`。API 模式下它必须和写作者属于不同模型家族。 |
+| `[guide.writer]` | 无 | 写地图页和 HOME 上说明文字的模型（`sb guide`，[explain.zh-CN.md](explain.zh-CN.md)）。没设时用 `[explain.writer]`，再没有用 `[export.writer]`，再没有用 `[executor.producer]`。 |
+| `[guide.reviewer]` | 无 | 复核这些文字的模型。没设时照写作者那样，取同一对里的复核模型。API 模式下它必须和写作者属于不同模型家族。 |
 
 细节见 [export.zh-CN.md](export.zh-CN.md)。
 
@@ -223,6 +229,7 @@ mode = "sequential"          # sequential | parallel
 | 配置项 | 默认值 | 含义 |
 |---|---|---|
 | `representatives` | false | 在大纲支柱页（已分节、多于 25 项的页，见 [explain.zh-CN.md](explain.zh-CN.md)）上，每节在目录行和折叠块标题后写两三张代表卡，取被指向最多的。默认关：加它的那批样张里，它和另外两处改动一起量，agent 检索完成率低了 13.9 点（95% 区间 −25.0 到 −2.8），分不出三处各占多少；代表卡也没让“点错节”变少。缺省值等单独量它的读数再定。 |
+| `organisation_paragraph` | false | 在领域页上放 `sb guide` 写的这一域的组织思路一段，有自己的小标题（过期时只显示一行“待更新”）。默认关：单独量它时，组织思路加新范围句的那一臂，比只删旧叙述的领域页没有少读 token，完成率的差别判不了。开不开都照写、照存这一段。 |
 
 ### `[taxonomy]` 和 `[git]`
 

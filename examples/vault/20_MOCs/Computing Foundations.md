@@ -5,9 +5,7 @@ BC-list-note-field: down
 
 _This map covers: computing | 4 generated pages, this one included_
 
-## Narrative
-
-Programs are fast when they avoid work: they grow slowly with their input, jump straight to data with hashing or halving, and keep hot data close in caches.
+Read first: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## Pillars
 

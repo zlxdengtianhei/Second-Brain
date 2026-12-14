@@ -22,7 +22,8 @@ class AnswerConflict(Conflict, AnswerError):
 def writable_snapshot(snapshot: Snapshot) -> None:
     # Missing curated MOCs are residuals to resolve; malformed identity/storage
     # is not safe to write through, even when a different card was requested.
-    fatal = [x for x in snapshot.issues if x.get('code') not in {'missing_taxonomy'}]
+    # an unreadable guide file only takes its texts off the pages; the next `sb guide` writes it again
+    fatal = [x for x in snapshot.issues if x.get('code') not in {'missing_taxonomy', 'guide_unreadable'}]
     if fatal:
         shown = '; '.join(_describe_issue(x) for x in fatal[:5])
         more = f' (and {len(fatal) - 5} more)' if len(fatal) > 5 else ''

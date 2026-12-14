@@ -101,11 +101,24 @@ def regroup_job(tmp_path):
     return root, state['job_id'], FakeExecutor('gpt-test', responder=lambda t: copy.deepcopy(plan)), wrong
 
 
+def guide_job(tmp_path):
+    import shutil
+    from pathlib import Path
+    from secondbrain import guide
+    from tests import test_guide as tg
+    example = Path(__file__).resolve().parents[1] / 'examples' / 'vault'
+    root = shutil.copytree(example, tmp_path / 'vault')
+    row = next(r for r in guide.scan(read_snapshot(root)) if r['target'] == 'pillar')
+    state = guide.prepare(root, row)
+    wrong = lambda candidate: {'items': [{'id': 'scope', 'decision': 'accept', 'reason': 'supported'}]}  # one item
+    return root, state['job_id'], FakeExecutor('gpt-test', responder=tg.writer().responder), wrong
+
+
 #: Each maintenance kind: a job whose producer gives a lawful proposal, and a review of the right schema that does
 #: not cover it (classification: an item left out; curation: the domain written ``Attention`` for ``attention``;
-#: relocation: its one item left out; domain creation: another domain).
+#: relocation: its one item left out; domain creation: another domain; guide: the summary and levels left out).
 JOBS = {'classification': classification, 'curation': curation_job, 'relocation': relocation_job,
-        'domcreate': domcreate_job, 'explain': explain_job, 'regroup': regroup_job}
+        'domcreate': domcreate_job, 'explain': explain_job, 'regroup': regroup_job, 'guide': guide_job}
 
 
 def test_every_maintenance_kind_has_a_row():
@@ -149,6 +162,11 @@ def test_a_host_review_that_does_not_cover_the_proposal_is_refused_and_the_run_c
 
 
 def covering(kind, candidate):
+    if kind == 'guide':
+        items = [item for item, field in (('scope', 'not'), ('summary', 'summary'), ('levels', 'levels'),
+                                          ('org', 'org')) if field in candidate]
+        items += [row['map'] for row in candidate.get('scopes') or []]
+        return {'items': [{'id': i, 'decision': 'accept', 'reason': 'supported by the cards'} for i in items]}
     if kind == 'regroup':
         return {'items': [{'id': 'regroup', 'decision': 'accept', 'reason': 'the counts are the evidence'}]}
     if kind == 'explain':

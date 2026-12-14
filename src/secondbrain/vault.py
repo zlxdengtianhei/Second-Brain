@@ -113,6 +113,10 @@ class Snapshot:
     fingerprint: str
     read_hashes: dict = field(default_factory=dict)
     layout: object = None  # secondbrain.layout.VaultLayout used to read this snapshot
+    #: The texts `sb guide` wrote for the pages (:mod:`secondbrain.guide`): ``{"maps": {map title: doc},
+    #: "home": doc}``, empty when none was written. A file that cannot be read is left out and reported as a
+    #: ``guide_unreadable`` issue, which does not stop writes (the next `sb guide` writes the file again).
+    guides: dict = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------
@@ -572,6 +576,40 @@ def _load_catalog(root, issues, explicit, observed=None, catalog_rel=CATALOG_REL
     return data
 
 
+#: The schema of a guide file (:mod:`secondbrain.guide`).
+GUIDE_SCHEMA = "sb.guide/1"
+
+
+def _load_guides(root, issues, lay):
+    """The guide files of the vault (``{"maps": {title: doc}, "home": doc}``, only the parts present) and their
+    hashes. A file that is not a ``sb.guide/1`` mapping is left out with a ``guide_unreadable`` issue."""
+    base = os.path.join(str(root), *lay.guide_dir.split("/"))
+    out, hashes = {}, {}
+    if not os.path.isdir(base):
+        return out, hashes
+    for name in sorted(os.listdir(base)):
+        rel = lay.guide_dir + "/" + name
+        full = os.path.join(base, name)
+        if not lay.is_guide_file(rel) or not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            raw = open(full, "rb").read()
+            doc = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            issues.append({"code": "guide_unreadable", "path": rel, "detail": "guide file could not be read: %s" % exc})
+            continue
+        if not isinstance(doc, dict) or doc.get("schema") != GUIDE_SCHEMA:
+            issues.append({"code": "guide_unreadable", "path": rel,
+                           "detail": "guide file is not a %s mapping" % GUIDE_SCHEMA})
+            continue
+        hashes[rel] = _sha256(raw)
+        if rel == lay.guide_home:
+            out["home"] = doc
+        else:
+            out.setdefault("maps", {})[name[:-5]] = doc
+    return out, hashes
+
+
 def _load_taxonomies(root, issues, taxonomy_rel=PILLARS_RELPATH):
     taxonomies = {}
     raw_hashes = {}
@@ -774,8 +812,10 @@ def read_snapshot(root, *, catalog=None, use_cache=None) -> Snapshot:
 
     if use_cache and (parsed or set(entries) != set(cached)):
         parse_cache.save(root, LOADER_NAME, entries)
-    fingerprint = _compute_fingerprint(cards, registry_raw, catalog_data, taxonomies)
+    guides, guide_hashes = _load_guides(root, issues, lay)
+    fingerprint = _compute_fingerprint(cards, registry_raw, catalog_data, taxonomies, guides)
     read_hashes.update(taxonomy_hashes)
+    read_hashes.update(guide_hashes)
     read_hashes.update(card_sha_by_rel)
     for meta in domains_map.values():
         if isinstance(meta, dict) and isinstance(meta.get('moc'), str):
@@ -783,10 +823,10 @@ def read_snapshot(root, *, catalog=None, use_cache=None) -> Snapshot:
     return Snapshot(root=root_path, cards=cards, registry=registry,
                     catalog=catalog_data, taxonomies=taxonomies,
                     issues=issues, fingerprint=fingerprint, read_hashes=read_hashes,
-                    layout=lay)
+                    layout=lay, guides=guides)
 
 
-def _compute_fingerprint(cards, registry_raw, catalog, taxonomies):
+def _compute_fingerprint(cards, registry_raw, catalog, taxonomies, guides=None):
     h = hashlib.sha256()
     h.update(b"secondbrain-vault-fp/1\n")
     for cid in sorted(cards):
@@ -807,6 +847,10 @@ def _compute_fingerprint(cards, registry_raw, catalog, taxonomies):
         h.update(t.encode("utf-8"))
         h.update(b"\x00")
         h.update(tser.encode("utf-8"))
+        h.update(b"\n")
+    if guides:  # a vault without guide files keeps the fingerprint it had before they existed
+        h.update(b"guides\x00")
+        h.update(json.dumps(guides, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         h.update(b"\n")
     return h.hexdigest()
 
