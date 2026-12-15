@@ -453,13 +453,20 @@ def _parts(groups, cap):
     return parts
 
 
+def topic_groups(p, home_ids, topic_of):
+    """``[(topic, ids)]``: a four-level pillar's topics in the taxonomy's order (a topic listed twice is one heading),
+    each with the cards of ``home_ids`` filed under it (``topic_of``: card id -> topic), in ``home_ids`` order. What
+    the pillar page heads (:func:`_pillar_groups`) and what `sb guide` writes from (:func:`_shape`)."""
+    return [(t, tuple(c for c in home_ids if topic_of.get(c) == t)) for t in dict.fromkeys(p.topics)]
+
+
 def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None):
-    """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics), then the
-    members in no section. Section ids that are not members, or repeat, are issues and are skipped. The cards of a
-    section are in learning order (:func:`secondbrain.ordering.order_cards` over ``cards``, ties by ``rank``), and the
-    sections keep the taxonomy's order unless relations say strongly otherwise
-    (:func:`secondbrain.ordering.check_order`; each move is appended to ``fixes``). ``levels`` are the current
-    card levels `sb guide` wrote (missing: 3)."""
+    """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics,
+    :func:`topic_groups`), then the members in no section. Section ids that are not members, or repeat, are issues and
+    are skipped. The cards of a section or a topic are in learning order (:func:`secondbrain.ordering.order_cards`
+    over ``cards``, ties by ``rank``); the sections keep the taxonomy's order unless relations say strongly otherwise
+    (:func:`secondbrain.ordering.check_order`; each move is appended to ``fixes``), the topics keep it.
+    ``levels`` are the current card levels `sb guide` wrote (missing: 3)."""
     cards = cards or {}
     valid = set(home_ids) | set(ptr_ids)
     groups, placed = [], set()
@@ -493,10 +500,12 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
             if fixes is not None:
                 fixes.extend({"moc": moc_title, "pillar": p.name, "fix": line} for line in moved)
     elif not p.flat:
-        for t in dict.fromkeys(p.topics):  # a topic listed twice is one heading
-            ids = tuple(c for c in home_ids if topic_of.get(c) == t)
+        for t, ids in topic_groups(p, home_ids, topic_of):
             placed.update(ids)
-            groups.append(Group(t, ids, "topic"))
+            ids, cycles = ordering.order_cards(ids, cards, levels=levels, rank=rank)
+            for issue in cycles:
+                issues.append({**issue, "moc": moc_title, "pillar": p.name, "section": t})
+            groups.append(Group(t, tuple(ids), "topic"))
     pointers = tuple(c for c in ptr_ids if c not in placed)
     tail = tuple(c for c in home_ids if c not in placed)
     out = ([Group(None, pointers, "pointers")] if pointers else []) + groups
@@ -645,8 +654,10 @@ def page_plan(snapshot, *, pointers=None, domains=None):
 
 def _shape(snapshot, moc_title, moc_domains, pointers):
     """What :mod:`secondbrain.guide` writes its texts from, for one map: ``{map, domains, questions, groups,
-    pillars: [{name, why, order, group, sections: [{name, why, cards}], members}]}``. ``members`` are the pillar's
-    classified home cards and the cards pointers mount on it. Pure."""
+    pillars: [{name, why, order, group, sections: [{name, why, cards}], members}]}``. ``sections`` are the headings
+    of the pillar page: its taxonomy sections, or a four-level pillar's topics (:func:`topic_groups`, ``why`` empty);
+    none for a three-level pillar. ``members`` are the pillar's classified home cards and the cards pointers mount
+    on it. Pure."""
     tax = _taxonomy_structure(snapshot.taxonomies.get(moc_title), moc_title, [])
     doms = set(moc_domains)
     buckets = {}
@@ -664,11 +675,20 @@ def _shape(snapshot, moc_title, moc_domains, pointers):
         "questions": [meta[d].get("question") or "" for d in moc_domains if isinstance(meta.get(d), dict)],
         "groups": [{"name": g["name"], "why": g["why"]} for g in tax.groups],
         "pillars": [{"name": p.name, "why": p.why, "order": p.order, "group": p.group,
-                     "sections": [{"name": sec["name"], "why": sec["why"], "cards": list(sec["cards"])}
-                                  for sec in p.sections],
+                     "sections": _shape_sections(p, buckets.get(p.name, ()), snapshot.cards),
                      "members": sorted(set(buckets.get(p.name, ())) | set(mounted.get(p.name, ())))}
                     for p in tax.pillars],
     }
+
+
+def _shape_sections(p, home_ids, cards):
+    """The headings of pillar ``p``'s page for :func:`_shape`: ``[{name, why, cards}]``."""
+    if p.sections:
+        return [{"name": sec["name"], "why": sec["why"], "cards": list(sec["cards"])} for sec in p.sections]
+    if p.flat:
+        return []
+    topic_of = {cid: cards[cid].fm.get("topic") for cid in home_ids}
+    return [{"name": t, "why": "", "cards": list(ids)} for t, ids in topic_groups(p, home_ids, topic_of)]
 
 
 def map_shapes(snapshot, *, pointers=None, maps=None):
@@ -829,7 +849,7 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
         text += [L["map_toc"], ""]
         shown = [g for g in spec.groups if g.items]
         for i, g in enumerate(shown, 1):
-            name = g.name if g.name is not None else L["ungrouped"]
+            name = _heading(g.name) if g.name is not None else L["ungrouped"]
             cards_n = sum(pillar_counts[n] + ptr_counts.get(n, 0) for n in g.items)
             text.append(L["map_toc_line"] % (i, _heading_link(name, name), len(g.items), cards_n))
         text.append("")
@@ -840,7 +860,7 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
         if not g.items:
             continue
         if headed:
-            text.append("### %s" % (g.name if g.name is not None else L["ungrouped"]))
+            text.append("### %s" % (_heading(g.name) if g.name is not None else L["ungrouped"]))
             if g.why:
                 text.append("")
                 text.append(g.why)
@@ -1060,10 +1080,18 @@ def _item_lines(g, p, ctx, moc_title, domain_to_moc, cards_by_id, pointer_view, 
 _HEADING_UNSAFE = re.compile(r"[\[\]|#^]")
 
 
+def _heading(name):
+    """The heading text of a section, topic or group ``name``: the characters a ``[[#heading]]`` link cannot carry
+    (``[ ] | # ^``) become spaces, runs of spaces one. The page writes its headings and its links to them with this,
+    so a link's target is its heading's text byte for byte (Obsidian matches a heading link after dropping
+    punctuation on both sides; a reader of the Markdown, person or model, finds the heading by the same words)."""
+    return _WS_RE.sub(" ", _HEADING_UNSAFE.sub(" ", name)).strip() or name
+
+
 def _heading_link(heading, label):
-    """A link to a heading of this page (``[[#heading]]``); characters a link cannot carry become spaces, and the
-    label is shown when it differs from the link target."""
-    target = _WS_RE.sub(" ", _HEADING_UNSAFE.sub(" ", heading)).strip()
+    """A link to a heading of this page (``[[#heading]]``, the heading written with :func:`_heading`); the label is
+    shown when it differs from the link target."""
+    target = _heading(heading)
     return "[[#%s]]" % target if target == label else "[[#%s|%s]]" % (target, _alias(label))
 
 
@@ -1130,7 +1158,7 @@ def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards
     def heading(g):
         if g.kind == "pointers":
             return L["pointers"][3:], L["pointers_short"]
-        name = (g.name if g.name is not None else unsectioned) + (L["continued"] if g.continued else "")
+        name = (_heading(g.name) if g.name is not None else unsectioned) + (L["continued"] if g.continued else "")
         return name, name
     text += [L["toc"], ""]
     for i, g in enumerate(groups, 1):
@@ -1202,7 +1230,7 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
         if g.kind == "pointers":
             text.append(L["pointers"])
         elif headed:
-            text.append("## %s%s" % (g.name if g.name is not None else tail_label,
+            text.append("## %s%s" % (_heading(g.name) if g.name is not None else tail_label,
                                      L["continued"] if g.continued else ""))
         if g.kind == "pointers" or headed:
             text.append("")

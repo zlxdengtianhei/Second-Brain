@@ -110,6 +110,28 @@ def test_the_prompts_tell_the_writer_and_the_reviewer_about_the_hints():
     assert 'owner_hints' in runner.prompt('regroup.md') and 'owner_hints' in runner.prompt('review_regroup.md')
 
 
+def test_the_writer_and_the_reviewer_are_told_the_same_split_condition():
+    # the program lets a sectioned pillar past the split line split although sections could hold it
+    # (`split_allowed`); a reviewer told "only when sections cannot hold the page" would send that split back
+    for name in ('regroup.md', 'review_regroup.md'):
+        text = ' '.join(runner.prompt(name).split())
+        assert '`split_pillars`' in text and 'split_allowed` is true' in text, name
+    review = ' '.join(runner.prompt('review_regroup.md').split())
+    assert 'which are only for a page sections cannot hold' not in review
+
+
+def test_a_topic_of_a_four_level_pillar_is_found_by_its_name(tmp_path):
+    # the example vault files its cards by topic, no sections: a hint naming a topic points at its cards
+    import shutil
+    from pathlib import Path
+    root = shutil.copytree(Path(__file__).resolve().parents[1] / 'examples' / 'vault-zh', tmp_path / 'v')
+    write_hints(root, '- alone: 练习设计')
+    rep = split_hints.report(read_snapshot(root))
+    assert rep['not_found'] == []
+    [term] = rep['terms']
+    assert [(p['pillar'], p['by'], p['sections']) for p in term['pages']] == [('学习策略', 'section', ['练习设计'])]
+
+
 def test_terms_found_nowhere_are_reported_by_status_and_the_scan(tmp_path, lines, capsys):  # noqa: F811
     root, _ids = build_vault(tmp_path)
 

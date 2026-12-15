@@ -451,7 +451,11 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
         review_line = T['review_no_extra'].format(install=labels.install_hint('review', labels.language()))
     home = [line.format(inbox=lay.inbox, review_link=review_line) for line in T['home']]
     from .moc import org_link, org_link_at_top
-    if org_link_at_top():
+    # link the organisation page only when it exists or this write makes it (`sb refresh` writes it with the map
+    # pages), so the link resolves; HOME links it from its next write after that
+    org = lay.organisation in set(final_paths) or (snapshot.root is not None
+                                                   and (snapshot.root / lay.organisation).is_file())
+    if org and org_link_at_top():
         home[2:2] = [org_link(lay), '']  # under the title: the organisation page, read first
     waiting = sum(c.fm.get('status') == 'needs-review' for c in snapshot.cards.values())
     if conflicts is None:
@@ -489,7 +493,7 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
                     line += G['home_scope'] % scopes[title]
                 home.append(line)
         home.append('')
-    if not org_link_at_top():  # after the domains ([maps] organisation_link = "after")
+    if org and not org_link_at_top():  # after the domains ([maps] organisation_link = "after")
         home += [org_link(lay), '']
     home += [T['stats_title'], '', stats, '', *T['maintenance']]
     files = {lay.home: '\n'.join(home).encode()}

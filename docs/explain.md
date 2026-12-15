@@ -42,9 +42,11 @@ leading sentence and its cards in a callout folded by default (`> [!note]-`), an
 next pillar of the map page. Obsidian opens a page at its top when the reader comes back from a card; folded, the
 reader opens the section again instead of scrolling a long list. A model reading the markdown still reads every
 card line: the table of contents is what saves it reading. A page of at most 25 items, or
-of one section, is rendered as before. A grouped map page opens with a table of contents of its groups.
+of one section, is rendered as before. A grouped map page opens with a table of contents of its groups. A heading
+of a section, topic or group leaves out the characters a heading link cannot carry (`[ ] | # ^`, each becomes a
+space), and the table of contents links to it by those same words.
 
-Inside a section the cards are in learning order (`secondbrain.ordering`): a card comes after the cards it depends
+Inside a section, and inside a topic of a four-level pillar, the cards are in learning order (`secondbrain.ordering`): a card comes after the cards it depends
 on, is a part of, is an example or a step of, tests or is derived from; where no relation decides, the card more
 cards of the section build on comes first, then the order the map had. Sections keep the taxonomy's order, except
 that a section that two or more relations say builds on a later one (and none the other way) moves behind it on
@@ -119,8 +121,8 @@ more of the terms keeps their cards in one new pillar. `alone`: the cards of its
 holds no other card of the page but those in no section. The hints about a page go into its packet (`owner_hints`,
 with what each term found there), the writer and the reviewer are told to follow them, and a split or a new domain
 that breaks one is refused with the hint named; `section` and `keep` cut no pillar and are not bound. A vault without
-the file is regrouped as before. `sb status` (`regroup_hints`) and `sb regroup --scan` (`hints`) list the terms no
-section name and no card title holds, list items that are no hint (`unread`), and, for each term, the pillar pages
+the file is regrouped as before. `sb status` (`regroup_hints`) and `sb regroup --scan` (`hints`) list the terms that name nothing
+on any pillar page (no section or topic name and no card title there holds them), list items that are no hint (`unread`), and, for each term, the pillar pages
 where it names something, by section name or by card title (`terms`: `by`, `sections`, `cards`). Check them after
 writing the file: a short term that no section of a page holds can name a few cards of that page by their title, and
 an `alone` hint then asks that page's split for a pillar of those cards alone, which the writer may not be able to
@@ -180,8 +182,11 @@ written from, so only texts that no longer match are written again:
   second one written is told that the first names it and must name it back (more than two only when more siblings of
   the split name it). A scope written to the earlier, wider limits is out of date (`sb guide --scan`: reason
   `limits`) and off the page until written again.
-- **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section where no relation
-  does (until a card has one it counts as 3).
+- **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a
+  four-level pillar's topic) where no relation does (until a card has one it counts as 3). Only the cards under a
+  heading get one: the cards in no section and those of a three-level pillar are listed in the map's order. The
+  writer of a pillar's texts gets its headings: its sections, or its topics, in page order; a new order of them
+  makes the summary out of date.
 - **per map**: a paragraph on how the map is organised. It is written and kept; it is on the map page only with
   `[maps] organisation_paragraph` (off by default).
 - **per map on HOME**: one line on what it covers and how it differs from the maps near it, after its count. The
@@ -193,9 +198,12 @@ The map pages no longer show the taxonomy's narrative: written for the pillars o
 after splits. It stays in the taxonomy for `sb curate`, `sb explain` and `sb export`. HOME and every map page link, in one line
 after the list of domains or pillars, as "Not sure where to go: …" (or, with `[maps] organisation_link = "top"`, under the title, as "Read first: …"), the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
 lines, splits and the learning order work, how to find a card and what an agent reads first, and per map the reason of
-its latest split. A template writes it with the map pages; no model does.
+its latest split. A template writes it with the map pages; no model does. HOME links it only once it is there (or
+written in the same write): in a vault whose organisation page `sb refresh` has not written yet, HOME has no such line
+until its next write after that (`sb docs`, `sb daily`).
 
-The texts are kept in `_data/secondbrain/guide/<map>.json` and `_home.json`, not in the taxonomy (`sb curate`
+The texts are kept in `_data/secondbrain/guide/maps/<map>.json` and `guide/home.json` (the maps in a folder of their own,
+so no map title can name HOME's file), not in the taxonomy (`sb curate`
 replaces a taxonomy's pillars whole). A pillar's texts are current while its name, why, section names and its
 siblings' names and whys are as they were written from, and its cards overlap the old ones by 0.8 or more (Jaccard),
 so an ingest of a few cards does not make them be written again; a card's level while its title and first sentence

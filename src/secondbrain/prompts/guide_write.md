@@ -13,7 +13,8 @@ no praise ("important", "core", "comprehensive").
 
 ### `target: pillar`
 
-The packet gives the pillar (`pillar`: its `name`, its `why` and its `sections` with their cards), its `cards`
+The packet gives the pillar (`pillar`: its `name`, its `why` and its `sections` with their cards: the headings of
+its page, in page order; for a pillar filed by topics they are its topics, with an empty `why`), its `cards`
 (id, title, essence), the order `relations` between them (`[card, type, card]`), the other pillars of the same
 map (`siblings`, with the `not` and `not_to` already written for them, when there are any, and `links`: the
 relations between their cards and this pillar's; the siblings with most links come first) and, when the pillar came
@@ -30,8 +31,8 @@ from a split, why its sections stand together and how it differs from its siblin
 - `summary`: two or three sentences a reader reads before the table of contents: what the pillar is about as a
   whole, and in what order its sections build on each other (first … then … finally …). Follow the order of the
   sections as the packet lists them.
-- `levels`: one row per card in `level_ids`, `{"id": "<card id>", "level": 1-5}`: how far into the subject the
-  card stands, judged from its title and essence and its relations. 1 = a first step (a definition, an overview
+- `levels`: one row per card in `level_ids` (the cards under the page's headings), `{"id": "<card id>",
+  "level": 1-5}`: how far into the subject the card stands, judged from its title and essence and its relations. 1 = a first step (a definition, an overview
   card the rest builds on), 3 = an ordinary card of the subject, 5 = an advanced or specialised detail (an edge
   case, an optimisation, a comparison of variants). The level only orders cards no relation orders, so most cards
   are 2-4; use 1 and 5 for the clear cases.

@@ -3,8 +3,11 @@
 Review the proposed `regroup` plan in `candidate` against the frozen page evidence in `input`.
 Check that:
 - The decision is the cheapest that brings the page within its lines (`input.page.over_line`, `input.page.lines`):
-  `section` before `split_pillars` or `new_domain`, which are only for a page sections cannot hold
-  (`input.page.sections_can_fit` false).
+  `section` before `split_pillars` or `new_domain`. `split_pillars` is open when `input.page.split_allowed` is true
+  (a sectioned pillar of more than `lines.pillar_split_from` cards: a split by content, although sections could
+  hold the page) or `input.page.sections_can_fit` is false; `new_domain` only when `input.page.sections_can_fit` is
+  false. Do not revise a `split_pillars` plan for being open while sections could hold the page when
+  `split_allowed` is true; judge its cut.
 - For `section`, each heading names a distinct, recognisable group of the cards (or pillars) under it, avoids
   catch-all names ("其他"/"Other"/"Misc"), and the order reads well for a learner. A section only changes how the
   page reads (no card file moves) and the next regroup can move a card again, so judge the headings, not every card:

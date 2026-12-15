@@ -125,7 +125,9 @@ def home_and_docs(tmp_path, language, lay=None):
     for name in (lay.entry_docs if lay else ()):
         (root / name).write_text('<!-- GENERATED:BEGIN kb-stats -->old<!-- GENERATED:END kb-stats -->\n',
                                  encoding='utf-8')
-    projection = projections.entry_projection(read_snapshot(root), DAY)
+    # the organisation page is written with the map pages (`sb docs --refresh` writes both), so HOME links it
+    projection = projections.entry_projection(read_snapshot(root), DAY,
+                                              final_paths=[(lay or VaultLayout()).organisation])
     return {k: v.decode('utf-8') for k, v in projection.files.items()}
 
 

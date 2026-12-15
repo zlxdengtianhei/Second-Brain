@@ -5,14 +5,15 @@ Four kinds of text, each kept with the fingerprint of what it was written from (
 - per pillar, what it leaves to its sibling pillars (``not``, and ``not_to``: the siblings it names) and a summary
   of two or three sentences (``summary``); the pillar's ``why`` stays the "covers" text, written by `sb regroup` or
   the owner;
-- per card, its level, 1 (first steps) to 5 (advanced), which orders the cards of a section where no relation does
-  (:func:`secondbrain.ordering.order_cards`);
+- per card, its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a four-level
+  pillar's topic) where no relation does (:func:`secondbrain.ordering.order_cards`); only the cards under such a
+  heading are levelled (:func:`levelled`): the page lists the rest in the map's order;
 - per map, a short paragraph on how the map is organised (``org``);
 - per map, one line on HOME saying what the map covers and how it differs from the maps near it (``scope``).
 
-They are kept in ``_data/secondbrain/guide/<map title>.json`` and ``_home.json`` (:attr:`VaultLayout.guide_dir`), not
-in the taxonomy: they are derived from the structure and the cards, can be written again, and change at other times
-than the structure (`sb curate` replaces a taxonomy's pillars whole).
+They are kept in ``_data/secondbrain/guide/maps/<map title>.json`` and ``home.json``
+(:attr:`VaultLayout.guide_dir`), not in the taxonomy: they are derived from the structure and the cards, can be
+written again, and change at other times than the structure (`sb curate` replaces a taxonomy's pillars whole).
 
 A text is out of date (:func:`scan`) when its basis no longer matches; a pillar that only gained or lost a few cards,
 its sections named as before, stays current while the old and new member sets overlap by :data:`JACCARD` or more, so
@@ -127,6 +128,14 @@ def pillar_basis(shape: dict, pillar: dict) -> tuple[str, str, list]:
     members = sorted(pillar['members'])
     full = _h(loose, [(s['name'], sorted(s['cards'])) for s in pillar['sections']], members)
     return loose, full, members
+
+
+def levelled(pillar: dict) -> list[str]:
+    """The members of a pillar of :func:`shapes` whose level orders them on its page: those under one of its headings
+    (``sections``, a four-level pillar's topics), in member order. A three-level pillar and the cards in no section
+    are listed in the map's order, so a level would change nothing there."""
+    placed = {c for s in pillar['sections'] for c in s['cards']}
+    return [cid for cid in pillar['members'] if cid in placed]
 
 
 def level_basis(card, language: str) -> str:
@@ -325,7 +334,7 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
             level_ids = []
             held = unresolved.get(f'pillar:{p["name"]}:levels') or {}
             held_ids = set(held.get('cards') or [])
-            for cid in p['members']:
+            for cid in levelled(p):
                 card = snapshot.cards.get(cid)
                 if card is None:
                     continue

@@ -169,10 +169,11 @@ def test_a_run_writes_every_text_and_the_pages_show_them(vault, capsys):
     assert '本支柱先讲基础概念' in pillar_page
     home = page(vault, 'HOME.md')
     assert '- [[20_MOCs/计算基础|计算基础]] · 22 张 · 讲计算基础里的基本问题，区别于相近的领域。' in home
-    files = sorted(p.name for p in (vault / '_data/secondbrain/guide').iterdir())
-    assert files == ['_home.json', f'{LEARN}.json', f'{STATS}.json', f'{COMP}.json'] or \
-        sorted(files) == sorted(['_home.json', f'{LEARN}.json', f'{STATS}.json', f'{COMP}.json'])
-    doc = json.loads(page(vault, f'_data/secondbrain/guide/{COMP}.json'))
+    guide_dir = vault / '_data/secondbrain/guide'
+    assert sorted(p.name for p in guide_dir.iterdir()) == ['home.json', 'maps']
+    assert sorted(p.name for p in (guide_dir / 'maps').iterdir()) == sorted([f'{LEARN}.json', f'{STATS}.json',
+                                                                            f'{COMP}.json'])
+    doc = json.loads(page(vault, f'_data/secondbrain/guide/maps/{COMP}.json'))
     assert doc['schema'] == 'sb.guide/1' and set(doc['pillars']) == {'算法', '数据结构', '系统'}
     assert all(row['level'] in range(1, 6) for row in doc['levels'].values()) and len(doc['levels']) == 22
     assert cli.main(['--vault', str(vault), 'refresh']) == 0
@@ -266,7 +267,7 @@ def test_split_siblings_point_at_each_other(tmp_path, lines):  # noqa: F811
     res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=_sorter_for(root, plan),
                       apply_changes=True, guide_writer=writer(), guide_reviewer=reviewer())
     assert res['status'] == 'applied' and res['guide']['status'] == 'applied'
-    doc = json.loads((root / '_data/secondbrain/guide/RAG 图谱.json').read_text(encoding='utf-8'))
+    doc = json.loads((root / '_data/secondbrain/guide/maps/RAG 图谱.json').read_text(encoding='utf-8'))
     a, b = (p['name'] for p in plan['pillars'])
     assert doc['pillars'][a]['split']['siblings'] == [b] and doc['pillars'][a]['split']['apart']
     # the writer names one sibling; the second of the split must name the first back (it is told so: must_name)
@@ -304,7 +305,7 @@ def test_an_item_the_review_never_passes_is_not_on_the_page(vault, capsys):
     done = run_guide(vault, pillar='算法', reviewer=reviewer(revise=('summary',), always=True))
     [run] = done['runs']
     assert run['unresolved'] == ['summary'] and run['written'] == ['scope', 'levels']
-    doc = json.loads(page(vault, f'_data/secondbrain/guide/{COMP}.json'))
+    doc = json.loads(page(vault, f'_data/secondbrain/guide/maps/{COMP}.json'))
     assert 'summary' not in doc['pillars']['算法'] and doc['pillars']['算法']['not']
     assert [u['id'] for u in doc['unresolved']] == ['pillar:算法:summary']
     text = page(vault, '20_MOCs/计算基础/01算法--01.md')
@@ -491,14 +492,14 @@ def test_levels_order_the_cards_no_relation_orders():
 
 def test_an_unreadable_guide_file_takes_its_texts_off_the_pages_and_stops_no_write(vault, capsys):
     run_guide(vault, domain='computing')
-    (vault / f'_data/secondbrain/guide/{COMP}.json').write_text('{not json', encoding='utf-8')
+    (vault / f'_data/secondbrain/guide/maps/{COMP}.json').write_text('{not json', encoding='utf-8')
     snapshot = read_snapshot(vault)
     assert [i['code'] for i in snapshot.issues] == ['guide_unreadable']
     assert '· 讲：' not in moc.build_mocs(snapshot).files[f'20_MOCs/{COMP}.md'].decode('utf-8')
     assert cli.main(['--vault', str(vault), 'refresh', '--apply']) == 0  # writes go on
     capsys.readouterr()
     run_guide(vault, domain='computing')  # and the next run writes the file again
-    assert json.loads(page(vault, f'_data/secondbrain/guide/{COMP}.json'))['schema'] == 'sb.guide/1'
+    assert json.loads(page(vault, f'_data/secondbrain/guide/maps/{COMP}.json'))['schema'] == 'sb.guide/1'
 
 
 # ---------------------------------------------------------------------------
@@ -537,7 +538,7 @@ def test_a_scope_written_to_the_old_limits_is_written_again_and_kept_off_the_pag
 
 def test_the_scan_says_a_scope_is_out_of_date_by_its_limits(vault):
     run_guide(vault, domain='computing')
-    path = vault / f'_data/secondbrain/guide/{COMP}.json'
+    path = vault / f'_data/secondbrain/guide/maps/{COMP}.json'
     doc = json.loads(path.read_text(encoding='utf-8'))
     doc['pillars']['算法']['not'] = '长' * 40
     path.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
@@ -578,7 +579,7 @@ def runner_prompt(name):
 
 def test_home_lines_written_for_the_old_packet_are_written_again(vault):
     run_guide(vault)
-    path = vault / '_data/secondbrain/guide/_home.json'
+    path = vault / '_data/secondbrain/guide/home.json'
     doc = json.loads(path.read_text(encoding='utf-8'))
     shape = next(s for s in guide.shapes(read_snapshot(vault)) if s['map'] == COMP)
     old = guide._h('scope', shape['map'], shape['questions'], [p['name'] for p in shape['pillars']])
@@ -620,3 +621,102 @@ def test_the_organisation_link_is_after_the_lists_by_default(vault):
     line = labels.guide('zh')['org_link_after'] % ('ORGANISATION', '这个库怎样组织')
     text = moc.build_mocs(snapshot).files[f'20_MOCs/{COMP}.md'].decode('utf-8')
     assert text.index(line) > text.index('03·系统') and labels.guide('zh')['org_link'].split('：')[0] not in text
+
+
+# ---------------------------------------------------------------------------
+# a pillar filed by topics, the guide files, the organisation link before its page exists
+# ---------------------------------------------------------------------------
+def _levels_doc(snapshot, ids, level):
+    return {'schema': 'sb.guide/1', 'levels': {
+        cid: {'level': level(i), 'basis': guide.level_basis(snapshot.cards[cid], 'zh')} for i, cid in enumerate(ids)}}
+
+
+def test_levels_order_the_cards_of_a_topic_on_the_example_vault(vault):
+    # the example vault files its cards by topic, no sections: the levels `sb guide` writes order them there too
+    config.activate(replace(config.Settings(), card_language='zh'))
+    snapshot = read_snapshot(vault)
+    shape = next(s for s in guide.shapes(snapshot) if s['map'] == COMP)
+    algo = next(p for p in shape['pillars'] if p['name'] == '算法')
+    assert [s['name'] for s in algo['sections']] == ['复杂度', '查找']  # its topics, in the taxonomy's order
+
+    def pages(level):
+        doc = _levels_doc(snapshot, algo['members'], level)
+        return moc.build_mocs(replace(snapshot, guides={'maps': {COMP: doc}})).files
+    rising, falling = pages(lambda i: 1 + i % 5), pages(lambda i: 5 - i % 5)
+    assert [k for k in rising if rising[k] != falling[k]] == [f'20_MOCs/{COMP}/01算法--01.md']
+    text = falling[f'20_MOCs/{COMP}/01算法--01.md'].decode('utf-8')
+    search = text.split('## 查找', 1)[1]  # a part_of relation still decides over a level
+    assert search.index('/二分查找.md|') < search.index('/二分查找中点计算的溢出.md|')
+
+
+def test_levels_are_asked_only_for_the_cards_a_page_orders_by_them(tmp_path):
+    # the cards in no section and a three-level pillar's cards are listed in the map's order: no level is asked
+    root, ids = split_vault(tmp_path, loose=3)
+    rows = {r['pillar']: r for r in guide.scan(read_snapshot(root)) if r['target'] == 'pillar'}
+    assert sorted(rows['大支柱']['level_ids']) == sorted(c for sec in ids.values() for c in sec)
+    assert 'levels' not in rows['评估']['write'] and rows['评估']['level_ids'] == []
+    assert not any(c.startswith('kc_loose_') for c in rows['大支柱']['level_ids'])
+
+
+def test_a_topic_pillar_is_written_from_its_topics_and_a_new_topic_order_makes_it_stale(vault):
+    import yaml
+    config.activate(replace(config.Settings(), card_language='zh'))
+    snapshot = read_snapshot(vault)
+    row = next(r for r in guide.scan(snapshot) if r['target'] == 'pillar' and r['map'] == COMP and r['pillar'] == '算法')
+    packet, keep = guide.packet_of(vault, snapshot, row)
+    sections = packet['pillar']['sections']
+    assert [s['name'] for s in sections] == ['复杂度', '查找']
+    topic_of = {c: snapshot.cards[c].fm['topic'] for s in sections for c in s['cards']}
+    assert all(topic_of[c] == s['name'] for s in sections for c in s['cards'])
+    assert sorted(topic_of) == sorted(c['id'] for c in packet['cards'])
+    doc = {'schema': 'sb.guide/1', 'map': COMP, 'pillars': {'算法': {
+        'not': '数据结构里的内容', 'not_to': ['数据结构'], 'summary': '先讲代价怎样随输入增长，再讲几种查找方法各自的代价。',
+        'basis': keep['basis'], 'basis_loose': keep['basis_loose'], 'members': keep['members']}}}
+    assert '算法' in guide.view(replace(snapshot, guides={'maps': {COMP: doc}}))['maps'][COMP]['pillars']
+    path = vault / f'20_MOCs/_pillars/{COMP}.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    next(p for p in tax['pillars'] if p['name'] == '算法')['topics'] = ['查找', '复杂度']  # the page's headings swap
+    path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    after = replace(read_snapshot(vault), guides={'maps': {COMP: doc}})
+    rows = [r for r in guide.scan(after) if r['target'] == 'pillar' and r['pillar'] == '算法']
+    assert rows and rows[0]['reasons']['summary'] == 'basis'  # the summary told the old order
+    assert '算法' not in guide.view(after)['maps'][COMP]['pillars']
+
+
+@pytest.mark.parametrize('title', ['_home', 'home', 'Home'])
+def test_a_map_titled_like_the_home_file_keeps_its_own_guide_file(tmp_path, title):
+    from secondbrain.layout import VaultLayout
+    lay = VaultLayout()
+    assert lay.guide_path(title) != lay.guide_home and lay.guide_path(title).lower() != lay.guide_home.lower()
+    root, _ids = split_vault(tmp_path)
+    cat_path = root / '_data/secondbrain/catalog.json'
+    cat = json.loads(cat_path.read_text(encoding='utf-8'))
+    cat['domains']['rag']['moc'] = title
+    cat_path.write_text(json.dumps(cat, ensure_ascii=False), encoding='utf-8')
+    old = root / '20_MOCs/_pillars/RAG 图谱.yaml'
+    tax = json.loads(old.read_text(encoding='utf-8'))
+    tax['title'] = title
+    (root / f'20_MOCs/_pillars/{title}.yaml').write_text(json.dumps(tax, ensure_ascii=False), encoding='utf-8')
+    old.unlink()
+    res = run_guide(root)
+    assert res['status'] == 'applied' and res['stale'] == 0
+    snapshot = read_snapshot(root)
+    assert snapshot.issues == []
+    assert set(snapshot.guides['maps']) == {title} and set(snapshot.guides['maps'][title]['pillars']) == {'大支柱', '评估'}
+    assert set(snapshot.guides['home']['maps']) == {title}
+    assert guide.report(snapshot)['stale'] == 0
+
+
+def test_home_links_the_organisation_page_once_it_exists(vault):
+    from datetime import date
+    config.activate(replace(config.Settings(), card_language='zh'))
+    (vault / 'ORGANISATION.md').unlink()  # an older vault, or a new one before its first `sb refresh`
+    snapshot = read_snapshot(vault)
+
+    def home(**kw):
+        return projections.entry_projection(snapshot, date(2026, 12, 15), **kw).files['HOME.md'].decode('utf-8')
+    line = labels.guide('zh')['org_link_after'] % ('ORGANISATION', '这个库怎样组织')
+    assert '[[ORGANISATION' not in home()  # no link to a page that is not there
+    assert home(final_paths=['ORGANISATION.md']).count(line) == 1  # the same write makes it
+    (vault / 'ORGANISATION.md').write_text('# 这个库怎样组织\n', encoding='utf-8')
+    assert home().count(line) == 1

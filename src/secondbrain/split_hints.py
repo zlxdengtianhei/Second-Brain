@@ -174,23 +174,16 @@ def placements(snapshot, hints: list[dict]) -> list[dict]:
 
 def report(snapshot) -> dict | None:
     """What `sb status` and `sb regroup --scan` show of the hints file: ``{path, hints, not_found: [{line, term}],
-    unread: [line], terms}`` (a term is not found when no section of any map and no card title holds it; ``terms``
-    is :func:`placements`, where each term names what, page by page); None without a file."""
+    unread: [line], terms}``: ``terms`` is :func:`placements`, where each term names what, page by page; a term is
+    not found when it names nothing on any pillar page (no section, topic or card title there holds it), read from
+    the same placements so the two never disagree; None without a file."""
     loaded = load(snapshot)
     if loaded is None:
         return None
-    from .moc import map_shapes
-    sections = [_norm(s['name']) for shape in map_shapes(snapshot) for p in shape['pillars']
-                for s in p['sections'] if s.get('name')]
-    titles = [_norm(c.title) for c in snapshot.cards.values()]
-    missing = []
-    for hint in loaded['hints']:
-        for term in hint['terms']:
-            key = _norm(term)
-            if not any(key in s for s in sections) and not any(key in t for t in titles):
-                missing.append({'line': hint['line'], 'term': term})
+    terms = placements(snapshot, loaded['hints'])
+    missing = [{'line': t['line'], 'term': t['term']} for t in terms if not t['pages']]
     return {'path': loaded['path'], 'hints': len(loaded['hints']), 'not_found': missing,
-            'unread': loaded['unread'], 'terms': placements(snapshot, loaded['hints']),
+            'unread': loaded['unread'], 'terms': terms,
             **({'unreadable': True} if loaded.get('unreadable') else {})}
 
 

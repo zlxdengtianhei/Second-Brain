@@ -598,6 +598,25 @@ def _outline_snapshot(n_first=14, n_second=12, sections_order=("乙节", "甲节
     return snapshot(cards, tax, cat), first, second, loose
 
 
+def test_a_heading_link_targets_its_heading_byte_for_byte_whatever_the_name():
+    # `[ ] | # ^` cannot stand in a [[#heading]] link: the heading is written without them too, so the table of
+    # contents of a pillar page and of a grouped map page points at a heading that is there, word for word
+    snap, *_ = _outline_snapshot()
+    tax = snap.taxonomies["平铺图"]
+    tax["pillars"][0]["sections"][0]["name"] = "乙 | 节 #2"
+    tax["pillars"][0]["sections"][1]["name"] = "[甲]^节"
+    tax["groups"][0]["name"] = tax["pillars"][0]["group"] = "核心|组"
+    pages = page_texts(moc.build_mocs(snap, pointers=[]))
+    for rel, level in (("20_MOCs/平铺图/01支柱P--01.md", "## "), ("20_MOCs/平铺图.md", "### ")):
+        text = pages[rel]
+        heads = {line[len(level):] for line in text.splitlines() if line.startswith(level)}
+        targets = re.findall(r"\[\[#([^|\]]+)", text)
+        assert targets and all(t in heads for t in targets), (rel, targets, heads)
+    page = pages["20_MOCs/平铺图/01支柱P--01.md"]
+    assert "\n## 乙 节 2\n" in page and "\n## 甲 节\n" in page and "[[#乙 节 2]]" in page
+    assert "\n### 核心 组\n" in pages["20_MOCs/平铺图.md"] and "[[#核心 组]]" in pages["20_MOCs/平铺图.md"]
+
+
 def test_a_pillar_page_past_25_items_folds_its_sections_and_has_a_toc():
     from secondbrain import pointers as pointer_store
     snap, first, second, loose = _outline_snapshot()

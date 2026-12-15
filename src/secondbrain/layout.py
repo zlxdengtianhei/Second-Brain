@@ -103,8 +103,10 @@ class VaultLayout:
 
     @property
     def guide_dir(self) -> str:
-        """The texts `sb guide` wrote for the pages (:mod:`secondbrain.guide`): one JSON file per map, and
-        ``_home.json`` for the home page."""
+        """The texts `sb guide` wrote for the pages (:mod:`secondbrain.guide`): ``maps/<map title>.json``, one per
+        map, and ``home.json`` for the home page. The maps have a folder of their own because a map title is any
+        file name: ``<title>.json`` beside the home page's file could be that file (a map titled ``_home``, or
+        ``Home`` on a file system that ignores case)."""
         return f'{self.data}/secondbrain/guide'
 
     @property
@@ -112,12 +114,16 @@ class VaultLayout:
         """The owner's hints for `sb regroup` splits, written by hand (:mod:`secondbrain.split_hints`)."""
         return f'{self.data}/secondbrain/regroup_hints.md'
 
+    @property
+    def guide_maps(self) -> str:
+        return f'{self.guide_dir}/maps'
+
     def guide_path(self, moc_title: str) -> str:
-        return f'{self.guide_dir}/{moc_title}.json'
+        return f'{self.guide_maps}/{moc_title}.json'
 
     @property
     def guide_home(self) -> str:
-        return f'{self.guide_dir}/_home.json'
+        return f'{self.guide_dir}/home.json'
 
     @property
     def review_events(self) -> str:
@@ -195,7 +201,10 @@ class VaultLayout:
         return rest is not None and len(rest) == 1 and rest[0].endswith('.md')
 
     def is_guide_file(self, rel: str) -> bool:
-        rest = self._under(rel, self.guide_dir)
+        """The home page's guide file, or a map's (``maps/<title>.json``, :attr:`guide_dir`)."""
+        if rel == self.guide_home:
+            return True
+        rest = self._under(rel, self.guide_maps)
         return rest is not None and len(rest) == 1 and rest[0].endswith('.json') and len(rest[0]) > 5
 
     def is_projection_json(self, rel: str) -> bool:

@@ -582,14 +582,14 @@ GUIDE_SCHEMA = "sb.guide/1"
 
 def _load_guides(root, issues, lay):
     """The guide files of the vault (``{"maps": {title: doc}, "home": doc}``, only the parts present) and their
-    hashes. A file that is not a ``sb.guide/1`` mapping is left out with a ``guide_unreadable`` issue."""
-    base = os.path.join(str(root), *lay.guide_dir.split("/"))
+    hashes: ``home.json`` and ``maps/<title>.json`` under :attr:`VaultLayout.guide_dir`. A file that is not a
+    ``sb.guide/1`` mapping is left out with a ``guide_unreadable`` issue."""
     out, hashes = {}, {}
-    if not os.path.isdir(base):
-        return out, hashes
-    for name in sorted(os.listdir(base)):
-        rel = lay.guide_dir + "/" + name
-        full = os.path.join(base, name)
+    maps_dir = os.path.join(str(root), *lay.guide_maps.split("/"))
+    names = [lay.guide_home] + [lay.guide_maps + "/" + name for name in
+                                (sorted(os.listdir(maps_dir)) if os.path.isdir(maps_dir) else ())]
+    for rel in names:
+        full = os.path.join(str(root), *rel.split("/"))
         if not lay.is_guide_file(rel) or not os.path.isfile(full) or os.path.islink(full):
             continue
         try:
@@ -606,7 +606,7 @@ def _load_guides(root, issues, lay):
         if rel == lay.guide_home:
             out["home"] = doc
         else:
-            out.setdefault("maps", {})[name[:-5]] = doc
+            out.setdefault("maps", {})[rel.rsplit("/", 1)[1][:-5]] = doc
     return out, hashes
 
 
