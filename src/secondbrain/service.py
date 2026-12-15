@@ -68,8 +68,9 @@ class Service:
         from .regroup import lookup as regroup_lookup
         for h in page_hints['over_line']:  # a page past a line: the regroup result, or the sb regroup command
             h.update(regroup_lookup(self.root, s, h, ptr_rows))
-        from . import guide
+        from . import guide, split_hints
         guide_report = guide.report(s, ptr_rows)
+        hints_report = split_hints.report(s)
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
@@ -94,6 +95,11 @@ class Service:
                 **({'guide_unresolved_hint': 'texts the reviewer still revised after the repair rounds are kept '
                                              'off the pages: `sb guide --all --apply` (with --domain or --pillar) '
                                              'tries them again'} if guide_report['unresolved'] else {}),
+                # the owner's hints for regroup splits, when the vault has the file: the terms found nowhere
+                **({'regroup_hints': hints_report} if hints_report is not None else {}),
+                **({'regroup_hints_hint': 'terms of the regroup hints file that no section name and no card title '
+                                          'holds: they bind no split until a page holds them; check the spelling'}
+                   if hints_report and (hints_report['not_found'] or hints_report['unread']) else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
                 **({'map_issues_hint': 'sb refresh lists each one'} if map_issues else {}),

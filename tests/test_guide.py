@@ -160,7 +160,8 @@ def test_a_run_writes_every_text_and_the_pages_show_them(vault, capsys):
     assert done['status'] == 'applied' and done['stale'] == 0 and done['unresolved'] == 0
     assert [c[0] for c in calls] == ['pillar'] * pillars + ['map'] * 3 + ['home']
     root_page = page(vault, f'20_MOCs/{COMP}.md')
-    assert '- [[20_MOCs/计算基础/01算法--01.md|01·算法]]（9 卡）· 讲：一种方法的代价怎样随输入增长；别于兄弟支柱里讲的那些内容（数据结构）' \
+    # the sibling by its number on the page, not its name (every line of the page carries it)
+    assert '- [[20_MOCs/计算基础/01算法--01.md|01·算法]]（9 卡）· 讲：一种方法的代价怎样随输入增长；别于兄弟支柱里讲的那些内容（02）' \
         in root_page
     pillar_page = page(vault, '20_MOCs/计算基础/01算法--01.md')
     assert ('**讲：**一种方法的代价怎样随输入增长。　**不讲：**兄弟支柱里讲的那些内容'
@@ -228,7 +229,8 @@ def test_the_check_refuses_lengths_names_levels_ids_and_links(vault):
     assert guide.validate(packet, good) is good
     cid = packet['cards'][0]['id']
     bad = [
-        ({**good, 'not': '短'}, 'not: must be 4-60'),
+        ({**good, 'not': '短'}, 'not: must be 4-25'),
+        ({**good, 'not': '长' * 26}, 'not: must be 4-25'),
         ({**good, 'summary': '长' * 151}, 'summary: must be 20-150'),
         ({**good, 'not_to': ['别的领域的支柱']}, 'are not pillars of this map'),
         ({**good, 'not_to': ['数据结构']}, 'does not point at itself'),
@@ -496,3 +498,111 @@ def test_an_unreadable_guide_file_takes_its_texts_off_the_pages_and_stops_no_wri
     capsys.readouterr()
     run_guide(vault, domain='computing')  # and the next run writes the file again
     assert json.loads(page(vault, f'_data/secondbrain/guide/{COMP}.json'))['schema'] == 'sb.guide/1'
+
+
+# ---------------------------------------------------------------------------
+# short scope lines, HOME's largest pillars, where the organisation page is linked
+# ---------------------------------------------------------------------------
+def test_not_to_names_at_most_two_siblings_ordered_by_links(vault):
+    packet = _pillar_packet(vault)
+    assert packet['not_to_max'] == guide.NOT_TO_MAX == 2
+    links = [s['links'] for s in packet['siblings']]
+    assert links == sorted(links, reverse=True) and all(isinstance(n, int) for n in links)
+    good = _good(packet)
+    many = {**good, 'not_to': [s['name'] for s in packet['siblings']] + ['x']}
+    names = [s['name'] for s in packet['siblings']]
+    assert len(names) == 2
+    guide.validate(packet, {**good, 'not_to': names})  # two: within the cap
+    with pytest.raises(AnswerError, match='not_to: at most 2 siblings'):
+        guide.validate(packet, {**many, 'not_to': names + names[:1]})
+    # more siblings of the same split that name this pillar raise the cap: they are named back
+    wide = {**packet, 'siblings': packet['siblings'] + [{'name': n, 'why': '', 'links': 0} for n in '丙丁戊'],
+            'must_name': ['丙', '丁', '戊'], 'not_to_max': guide.not_to_cap(['丙', '丁', '戊'])}
+    guide.validate(wide, {**good, 'not_to': ['丙', '丁', '戊']})
+    with pytest.raises(AnswerError, match='at most 3 siblings'):
+        guide.validate(wide, {**good, 'not_to': ['丙', '丁', '戊', names[0]]})
+
+
+def test_a_scope_written_to_the_old_limits_is_written_again_and_kept_off_the_page():
+    shape = _shape(['a', 'b'], siblings=(('乙', '讲乙。'), ('丙', '讲丙。'), ('丁', '讲丁。')))
+    long_not = {**_entry(shape), 'not': '长' * 40}
+    many_to = {**_entry(shape), 'not_to': ['乙', '丙', '丁']}
+    for entry in (long_not, many_to):
+        view = guide.map_view({'pillars': {'甲': entry}}, shape, {}, 'zh')
+        assert 'not' not in view['pillars'].get('甲', {}) and view['pillars']['甲']['summary']
+    ok = guide.map_view({'pillars': {'甲': _entry(shape)}}, shape, {}, 'zh')
+    assert ok['pillars']['甲']['not'] == '乙的内容'
+
+
+def test_the_scan_says_a_scope_is_out_of_date_by_its_limits(vault):
+    run_guide(vault, domain='computing')
+    path = vault / f'_data/secondbrain/guide/{COMP}.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc['pillars']['算法']['not'] = '长' * 40
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+    rows = [r for r in guide.scan(read_snapshot(vault)) if r.get('pillar') == '算法']
+    assert [(r['write'], r['reasons']) for r in rows] == [(['scope'], {'scope': 'limits'})]
+
+
+def test_the_map_page_shows_siblings_by_their_number():
+    from secondbrain.moc import _scope_suffix
+    config.activate(replace(config.Settings(), card_language='zh'))
+    scope = {'not': '工具调用。', 'not_to': ['乙柱', '丙柱']}
+    assert _scope_suffix('讲甲。', scope, {'乙柱': 2, '丙柱': 11}) == '· 讲：讲甲；别于工具调用（02、11）'
+    assert _scope_suffix('讲甲。', scope, {}) == '· 讲：讲甲；别于工具调用（乙柱、丙柱）'
+
+
+def test_the_home_job_gives_each_map_its_five_largest_pillars(vault):
+    snapshot = read_snapshot(vault)
+    row = next(r for r in guide.scan(snapshot) if r['target'] == 'home')
+    packet = guide.packet_of(vault, snapshot, row)[0]
+    for m in packet['maps']:
+        shape = next(s for s in guide.shapes(snapshot) if s['map'] == m['map'])
+        counts = sorted((len(p['members']) for p in shape['pillars']), reverse=True)[:5]
+        assert [p['cards'] for p in m['largest_pillars']] == counts and m['pillars'] == len(shape['pillars'])
+    shape = {'map': '图', 'pillars': [{'name': f'柱{i}', 'members': ['x'] * n} for i, n in enumerate([3, 9, 1, 9, 5, 7,
+                                                                                                    2])]}
+    assert guide.largest_pillars(shape) == [{'name': '柱1', 'cards': 9}, {'name': '柱3', 'cards': 9},
+                                            {'name': '柱5', 'cards': 7}, {'name': '柱4', 'cards': 5},
+                                            {'name': '柱0', 'cards': 3}]
+    write = runner_prompt('guide_write.md')
+    assert 'largest_pillars' in write and 'not only one of them' in write
+    assert 'largest_pillars' in runner_prompt('guide_review.md')
+
+
+def runner_prompt(name):
+    from secondbrain import runner
+    return runner.prompt(name)
+
+
+def test_home_lines_written_for_the_old_packet_are_written_again(vault):
+    run_guide(vault)
+    path = vault / '_data/secondbrain/guide/_home.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    shape = next(s for s in guide.shapes(read_snapshot(vault)) if s['map'] == COMP)
+    old = guide._h('scope', shape['map'], shape['questions'], [p['name'] for p in shape['pillars']])
+    doc['maps'][COMP]['basis'] = old  # as the first version of `sb guide` stored it
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+    rows = [r for r in guide.scan(read_snapshot(vault)) if r['target'] == 'home']
+    assert [(r['write'], r['reasons']) for r in rows] == [([COMP], {COMP: 'basis'})]
+
+
+@pytest.mark.parametrize('where', ['top', 'after'])
+def test_where_the_organisation_page_is_linked(vault, where):
+    config.activate(replace(config.Settings(), card_language='zh', maps=config.MapsConfig(organisation_link=where)))
+    run_guide(vault)
+    snapshot = read_snapshot(vault)
+    key = 'org_link' if where == 'top' else 'org_link_after'  # "read first" only where it is first
+    line = labels.guide('zh')[key] % ('ORGANISATION', '这个库怎样组织')
+    text = moc.build_mocs(snapshot).files[f'20_MOCs/{COMP}.md'].decode('utf-8')
+    home = projections.entry_projection(snapshot, __import__('datetime').date(2026, 12, 14)).files['HOME.md'].decode()
+    assert text.count(line) == 1 and home.count(line) == 1
+    pillars_end = text.index('03·系统')
+    domains_end = home.index(f'[[20_MOCs/{COMP}|{COMP}]]')
+    if where == 'top':
+        assert text.index(line) < text.index('## 支柱') and home.startswith('# HOME — SecondBrain\n\n' + line + '\n')
+    else:
+        assert text.index(line) > pillars_end and text.index(line) < text.index('## 分页索引')
+        assert home.index(line) > domains_end and not home.startswith('# HOME — SecondBrain\n\n' + line)
+    with pytest.raises(ValueError, match='organisation_link must be one of'):
+        config.MapsConfig(organisation_link='bottom')

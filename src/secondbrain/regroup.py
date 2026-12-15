@@ -40,7 +40,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import cohesion, config, gates, jobs, labels, membership, ordering, pagelines, placement, topics
+from . import cohesion, config, gates, jobs, labels, membership, ordering, pagelines, placement, split_hints, topics
 from . import pointers as pointer_store
 from .cards import essence_of
 from .repillar import NAME_MAX, _ordered
@@ -323,6 +323,9 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
             named, [m['id'] for m in members_payload if m.get('section') == unsectioned],
             cohesion.pairs_of((a, b) for a, _t, b in rels),
             cap=pagelines.PILLAR_SPLIT_FROM, min_size=pagelines.PILLAR_MIN)
+    hints = split_hints.for_page(snapshot, members_payload)
+    if hints is not None:  # the owner's hints file: what it says about this page (none of it: an empty list)
+        extra['owner_hints'] = hints
     return {
         **head,
         'pillar': {'name': pillar, 'why': why, 'total_members': len(members_payload),
@@ -927,6 +930,8 @@ def validate(packet: dict, candidate: dict) -> dict:
             fixes = _split_checks(packet, candidate, named, resolved, problems)
             if fixes and not problems:
                 candidate['program_fixes'] = list(candidate.get('program_fixes') or []) + fixes
+        if resolved and not problems:
+            problems += _hint_problems(packet, resolved)
 
     elif decision == 'keep':
         revisit = candidate.get('revisit_when')
@@ -969,10 +974,24 @@ def validate(packet: dict, candidate: dict) -> dict:
             exactly_once(moved, 'new_domain members', need_all=False)
             if not moved:
                 problems.append('new_domain must move at least one member')
+            if not problems:
+                problems += _hint_problems(packet, [(n, ids) for n, _why, ids in _targets(packet, candidate)])
 
     if problems:
         raise AnswerError('The regroup plan was refused:\n- ' + '\n- '.join(problems))
     return candidate
+
+
+def _hint_problems(packet: dict, targets: list[tuple[str, list]]) -> list[str]:
+    """A cut into pillars against the owner's hints in the packet (:func:`secondbrain.split_hints.check`)."""
+    if not packet.get('owner_hints'):
+        return []
+    return split_hints.check(packet['owner_hints'], targets, packet.get('members') or [],
+                             UNSECTIONED[_language_of(packet)])
+
+
+def _language_of(packet: dict) -> str:
+    return packet.get('language') if packet.get('language') in UNSECTIONED else 'en'
 
 
 def check_review(packet: dict, candidate: dict, review: dict) -> dict:

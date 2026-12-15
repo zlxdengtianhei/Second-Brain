@@ -234,6 +234,10 @@ class RegroupConfig:
             raise ValueError('regroup.smell_per_group must be a whole number from 1 to 50')
 
 
+#: Where the organisation page is linked on HOME and the map pages (``[maps] organisation_link``).
+ORGANISATION_LINK = ('top', 'after')
+
+
 @dataclass(frozen=True)
 class MapsConfig:
     #: Name two or three representative cards (the most pointed-at) per section on an outline pillar page, in its
@@ -247,11 +251,18 @@ class MapsConfig:
     #: no tokens against the map page that only drops the old narrative, and the completion difference could not be
     #: told. The paragraph is written and kept either way (`sb guide`), so turning it on needs no new model call.
     organisation_paragraph: bool = False
+    #: Where HOME and each map page link the organisation page: ``top``, under the title (read first), or ``after``,
+    #: after the list of domains (HOME) or of pillars (a map page). ``top`` by default until it is measured: with the
+    #: link at the top, walkers of the 60-question tree test clicked it first and came back in 73 to 126 of 180 walks;
+    #: an earlier round that made it a line without a link found cards worse. The two places are the two arms.
+    organisation_link: str = 'top'
 
     def __post_init__(self):
         for name in ('representatives', 'organisation_paragraph'):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f'maps.{name} must be true or false')
+        if self.organisation_link not in ORGANISATION_LINK:
+            raise ValueError(f'maps.organisation_link must be one of {list(ORGANISATION_LINK)}')
 
 
 @dataclass(frozen=True)
@@ -601,6 +612,8 @@ representatives = false      # name 2-3 representative cards per section on outl
                              # apart from the other changes of the same sample; docs/configuration.md)
 organisation_paragraph = false  # the map's organisation paragraph (`sb guide`) on its map page (off: measured
                                 # apart, it saved no tokens; docs/configuration.md)
+organisation_link = "top"    # top | after: link the organisation page under the title of HOME and the map pages,
+                             # or after their list of domains / pillars (docs/configuration.md)
 
 [git]
 commit = false

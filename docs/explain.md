@@ -105,6 +105,25 @@ Louvain hint groups. The model answers one decision:
   reason recorded;
 - `keep`: with a reason and `revisit_when`.
 
+Where the relations cannot tell two cuts apart, the owner's sense of what belongs together decides. The owner writes
+it once in `_data/secondbrain/regroup_hints.md` (under `[layout] data`), one hint per list item; other lines are notes:
+
+```md
+- together: Topic A, Topic B
+- alone: Topic C
+```
+
+(also `放一起：`, `单拆：`; both languages are read in any vault; terms separated by commas or `、`). A term names the sections whose name holds
+it, or, where no section name does, the cards whose title holds it. `together`: a split of a page that holds two or
+more of the terms keeps their cards in one new pillar. `alone`: the cards of its terms stay in one new pillar that
+holds no other card of the page but those in no section. The hints about a page go into its packet (`owner_hints`,
+with what each term found there), the writer and the reviewer are told to follow them, and a split or a new domain
+that breaks one is refused with the hint named; `section` and `keep` cut no pillar and are not bound. A vault without
+the file is regrouped as before. `sb status` (`regroup_hints`) and `sb regroup --scan` (`hints`) list the terms no
+section name and no card title holds, and list items that are no hint (`unread`). The file is kept apart from the
+taxonomy because `sb curate` replaces a taxonomy's pillars whole and a split renames them; a hint names content, which
+outlives both.
+
 The answer is validated (no catch-all names, every member placed once, the resulting pages within their lines, no
 skipped step, sections in learning order: a section two or more relations say builds on a later one moves behind
 it, listed in `program_fixes`), reviewed, and applied atomically via `placement`; `placement_log.jsonl` records what
@@ -147,18 +166,27 @@ written from, so only texts that no longer match are written again:
 
 - **per pillar**: what it leaves to its sibling pillars and which siblings hold it (`not`, `not_to`), and a summary
   of two or three sentences (the order its sections build on each other). The pillar's `why` stays the "covers" text.
-  A map page's pillar line reads `NN·name (n cards) · covers: <why>; not: <not> (<siblings>)`; the pillar page opens
-  with *covers / not here* (the siblings linked) and the summary. Two pillars made by one split name each other: the
-  second one written is told that the first names it and must name it back.
+  A map page's pillar line reads `NN·name (n cards) · covers: <why>; not: <not> (NN, NN)`: `not` is a short phrase
+  (at most 25 characters in Chinese, 80 in English) and names at most two siblings, the ones a reader would most
+  likely take it for (the writer gets the siblings ordered by the relations between their cards), shown by their
+  number on the page. An agent reads every line of a map page; with longer phrases and every sibling named in full a
+  map page of 21 pillars read four times the tokens of the hand-made page it replaced. The pillar page opens with
+  *covers / not here* (the siblings linked by name) and the summary. Two pillars made by one split name each other: the
+  second one written is told that the first names it and must name it back (more than two only when more siblings of
+  the split name it). A scope written to the earlier, wider limits is out of date (`sb guide --scan`: reason
+  `limits`) and off the page until written again.
 - **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section where no relation
   does (until a card has one it counts as 3).
 - **per map**: a paragraph on how the map is organised. It is written and kept; it is on the map page only with
   `[maps] organisation_paragraph` (off by default).
-- **per map on HOME**: one line on what it covers and how it differs from the maps near it, after its count.
+- **per map on HOME**: one line on what it covers and how it differs from the maps near it, after its count. The
+  writer gets each map's five largest pillars with their card counts and is told to cover the largest few, not only
+  one of them: a line that names one part of a map sends a reader whose question falls in another part to the map
+  next to it. HOME lines written before this are written again (`sb guide --apply`).
 
 The map pages no longer show the taxonomy's narrative: written for the pillars of its time, it no longer matched them
 after splits. It stays in the taxonomy for `sb curate`, `sb explain` and `sb export`. HOME and every map page link, in one line
-under the title, the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
+under the title (or, with `[maps] organisation_link = "after"`, after the list of domains or pillars, as "Not sure where to go: …"), the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
 lines, splits and the learning order work, how to find a card and what an agent reads first, and per map the reason of
 its latest split. A template writes it with the map pages; no model does.
 

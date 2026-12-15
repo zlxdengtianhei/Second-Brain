@@ -353,8 +353,10 @@ def _regroup(args, root: Path) -> dict:
         from . import guide
         snapshot = read_snapshot(root)
         rows = (regroup.scan_home(snapshot) if args.home else regroup.scan(snapshot, domain=args.domain))
+        from . import split_hints
+        hints = split_hints.report(snapshot)
         return {'status': 'scanned', 'over_line': rows, 'count': len(rows),
-                'guide_stale': guide.report(snapshot)['stale']}
+                'guide_stale': guide.report(snapshot)['stale'], **({'hints': hints} if hints is not None else {})}
     if args.retire:
         return regroup.retire(root, domain=args.domain, apply_changes=args.apply)
     settings = config.current()

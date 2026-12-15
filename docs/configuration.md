@@ -90,6 +90,7 @@ extra_reviewers = 0
 [maps]
 representatives = false      # representative cards per section on outline pillar pages
 organisation_paragraph = false  # the map's organisation paragraph (`sb guide`) on its map page
+organisation_link = "top"    # top | after: the organisation page linked under the title, or after the list
 
 [git]
 commit = false
@@ -230,6 +231,7 @@ records keeps, and a split or a new domain needs `--executor api` with such a re
 | Key | Default | Meaning |
 |---|---|---|
 | `representatives` | false | On an outline pillar page (a sectioned page of more than 25 items, [explain.md](explain.md#when-a-page-grows)), name two or three representative cards per section, the most pointed-at, after its line in the table of contents and on its folded block. Off by default: in the sample that added them, they were measured together with two other changes, agent retrieval lost 13.9 points (95% interval −25.0 to −2.8) and the share of the three could not be told apart; the representatives did not lower wrong clicks into a section. The default follows the reading that measures them alone. |
+| `organisation_link` | `"top"` | Where HOME and each map page link the organisation page: `top`, one line under the title, or `after`, after the list of domains (HOME) or of pillars (a map page). `top` until the two are measured: with the link at the top, walkers of the 60-question tree test clicked it first and came back in 73 to 126 of 180 walks; an earlier round that left the line without a link found cards worse, so the link stays and only its place is an arm. |
 | `organisation_paragraph` | false | Put the map's organisation paragraph, written by `sb guide`, on its map page under its own heading (an out-of-date one shows a line that says so). Off by default: measured apart from the other changes of the same sample, the paragraph with the new scope lines saved no tokens against the map page that only drops the old narrative, and the difference in completion could not be told. `sb guide` writes and keeps the paragraph either way. |
 
 ### `[taxonomy]` and `[git]`

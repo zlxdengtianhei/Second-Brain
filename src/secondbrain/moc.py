@@ -22,7 +22,7 @@ Design notes relevant to consumers:
   (root ``20_MOCs/<title>.md`` plus ``20_MOCs/<title>/NN<stem>--NN.md`` pages)
   and the organisation page (``[layout] organisation``, from a template:
   :func:`secondbrain.projections.org_page`), which every map page links in
-  its first lines. Store writes these; nothing else (old pages, HOME) is
+  its first lines or after its pillars (``[maps] organisation_link``). Store writes these; nothing else (old pages, HOME) is
   touched here.
 * A MOC is rebuilt atomically: an ``affected_domains`` entry expands to every
   domain that shares that MOC (so editing a card of ``attention`` rebuilds the
@@ -707,18 +707,28 @@ def _layout_of(snapshot):
 
 
 def org_link(lay):
-    """The first line of a map page and HOME: the organisation page, linked (``[layout] organisation``)."""
+    """The line of a map page and HOME that links the organisation page (``[layout] organisation``); where it stands
+    is ``[maps] organisation_link`` (:func:`org_link_at_top`), and it reads "read first" only at the top."""
     G = labels.guide()
-    return G["org_link"] % (lay.organisation[:-3], G["org_alias"])
+    return G["org_link" if org_link_at_top() else "org_link_after"] % (lay.organisation[:-3], G["org_alias"])
 
 
-def _scope_suffix(why, scope):
+def org_link_at_top():
+    """True when HOME and the map pages link the organisation page under their title, False when after their list of
+    domains or pillars (``[maps] organisation_link``)."""
+    from . import config
+    return config.active().maps.organisation_link == "top"
+
+
+def _scope_suffix(why, scope, numbers=None):
     """What a pillar line of a map page says after its count when `sb guide` wrote the pillar's scope: what it covers
-    (its why) and what it leaves to which siblings; nothing without a scope."""
+    (its why) and what it leaves to which siblings, the siblings by their number on the page (``numbers``: name to
+    the ``NN`` of its line; a sibling without one keeps its name); nothing without a scope."""
     if not scope or not scope.get("not"):
         return ""
     G = labels.guide()
-    names = scope.get("not_to") or []
+    numbers = numbers or {}
+    names = ["%02d" % numbers[n] if n in numbers else n for n in scope.get("not_to") or []]
     to = G["row_to"] % G["name_sep"].join(names) if names else ""
     why = _without_stop(why or "")
     return (G["row_scope"] % (why, _without_stop(scope["not"])) if why else
@@ -807,7 +817,7 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
     text = [BC_FRONTMATTER + "# %s" % moc_title, ""]
     text.append(L["covers"] % (L["domain_sep"].join(moc_domains), len(flat_page_links) + 1))
     text.append("")
-    if org_line:
+    if org_line and org_link_at_top():
         text += [org_line, ""]
     if config.active().maps.organisation_paragraph:
         if guide.get("org"):
@@ -825,6 +835,7 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
         text.append("")
     text.append(L["pillars"])
     text.append("")
+    numbers = {n: pillar_meta[n].order for g in spec.groups for n in g.items}
     for g in spec.groups:
         if not g.items:
             continue
@@ -844,7 +855,7 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
                 line = labels.overlap()["pillar_line_with_pointers"] % (l0, count + ptr_n, ptr_n)
             else:
                 line = L["pillar_line"] % (l0, count)
-            line += _scope_suffix(pillar_meta[name].why, scopes.get(name))
+            line += _scope_suffix(pillar_meta[name].why, scopes.get(name), numbers)
             if len(links) > 1:
                 names = (part_labels or {}).get(name) or ["p%d" % i for i in range(1, len(links) + 1)]
                 line += L["pages"] + " · ".join(_link(p, n) for p, n in zip(links, names))
@@ -857,6 +868,8 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
             line += L["pages"] + " · ".join(_link(p, "p%d" % i) for i, p in enumerate(residual_links, 1))
         text.append(line)
     text.append("")
+    if org_line and not org_link_at_top():  # after the pillars: a reader who knows where to go goes there first
+        text += [org_line, ""]
     if links_between:
         G = labels.moc_graph()
         text.append(G["pillar_links"])

@@ -15,16 +15,18 @@ no praise ("important", "core", "comprehensive").
 
 The packet gives the pillar (`pillar`: its `name`, its `why` and its `sections` with their cards), its `cards`
 (id, title, essence), the order `relations` between them (`[card, type, card]`), the other pillars of the same
-map (`siblings`, with the `not` and `not_to` already written for them, when there are any) and, when the pillar
-came from a split, why its sections stand together and how it differs from its siblings (`split`).
+map (`siblings`, with the `not` and `not_to` already written for them, when there are any, and `links`: the
+relations between their cards and this pillar's; the siblings with most links come first) and, when the pillar came
+from a split, why its sections stand together and how it differs from its siblings (`split`).
 
 - `scope` → `not` and `not_to`: what a reader might look for here but finds in a sibling pillar. The pillar's
   `why` already says what it covers and stays as it is; `not` names what it leaves out, as a short phrase the
-  page puts after "unlike" / "别于" (for example "the interfaces of the tools and the frameworks built on them"),
-  and `not_to` lists the sibling pillars that hold it, by their exact names (only names from `siblings`, never
-  this pillar). Name every sibling a reader could confuse with this pillar; a sibling in `must_name` comes from
-  the same split and names this pillar already: name it back. When the map has no siblings, `not_to` is `[]` and
-  `not` says what the map leaves to other domains.
+  page puts after "unlike" / "别于" (for example "tool interfaces" / "工具调用"; within `limits.not`: every line of
+  the map page carries it, and an agent reads them all), and `not_to` lists the sibling pillars that hold it, by
+  their exact names (only names from `siblings`, never this pillar), at most `not_to_max` of them: the one or two
+  a reader would most likely take this pillar for, usually those with the most `links` (the page shows them by
+  their number). A sibling in `must_name` comes from the same split and names this pillar already: name it back.
+  When the map has no siblings, `not_to` is `[]` and `not` says what the map leaves to other domains.
 - `summary`: two or three sentences a reader reads before the table of contents: what the pillar is about as a
   whole, and in what order its sections build on each other (first … then … finally …). Follow the order of the
   sections as the packet lists them.
@@ -51,11 +53,14 @@ Answer: `{"org": "…"}`.
 
 ### `target: home`
 
-The packet gives every map (`maps`: its title, its domains' questions, its first pillar names, its number of
-cards, and its current line when it has one). Write a line for each map in `write`.
+The packet gives every map (`maps`: its title, its domains' questions, its largest pillars with their numbers of
+cards (`largest_pillars`, largest first), how many pillars it has, its number of cards, and its current line when it
+has one). Write a line for each map in `write`.
 
-- `scopes`: one line per map: what the map covers, in a few concrete words taken from its questions and pillar
-  names, and how it differs from the map a reader would most likely confuse it with ("…, unlike <map>" /
-  "…，区别于……"). A line that fits any map does not help.
+- `scopes`: one line per map: what the map covers, in a few concrete words taken from its questions and its largest
+  pillars, and how it differs from the map a reader would most likely confuse it with ("…, unlike <map>" /
+  "…，区别于……"). The line covers the largest few pillars of the map, not only one of them: a reader whose question
+  falls in any large part of the map must see it is here, and a line that names one part makes a nearby map look
+  closer to the question. A line that fits any map does not help.
 
 Answer: `{"scopes": [{"map": "<map title>", "scope": "…"}]}`, exactly one row per map in `write`.

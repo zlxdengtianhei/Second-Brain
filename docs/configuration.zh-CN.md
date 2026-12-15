@@ -90,6 +90,7 @@ extra_reviewers = 0
 [maps]
 representatives = false      # 大纲支柱页上每节是否写代表卡
 organisation_paragraph = false  # 领域页上是否放 `sb guide` 写的组织思路一段
+organisation_link = "top"    # top | after：“这个库怎样组织”的链接放标题下一行，还是列表之后
 
 [git]
 commit = false
@@ -229,6 +230,7 @@ mode = "sequential"          # sequential | parallel
 | 配置项 | 默认值 | 含义 |
 |---|---|---|
 | `representatives` | false | 在大纲支柱页（已分节、多于 25 项的页，见 [explain.zh-CN.md](explain.zh-CN.md)）上，每节在目录行和折叠块标题后写两三张代表卡，取被指向最多的。默认关：加它的那批样张里，它和另外两处改动一起量，agent 检索完成率低了 13.9 点（95% 区间 −25.0 到 −2.8），分不出三处各占多少；代表卡也没让“点错节”变少。缺省值等单独量它的读数再定。 |
+| `organisation_link` | `"top"` | HOME 和每个领域页在哪里链接“这个库怎样组织”页：`top` 在标题下一行，`after` 在领域列表（HOME）或支柱列表（领域页）之后。两种量过之前缺省 `top`：链接在顶上时，60 题树测试 180 遍里有 73 到 126 遍第一下点它再退回；更早一轮把它改成不能点的一行字，找卡变差，所以链接留着，只把位置做成两臂。 |
 | `organisation_paragraph` | false | 在领域页上放 `sb guide` 写的这一域的组织思路一段，有自己的小标题（过期时只显示一行“待更新”）。默认关：单独量它时，组织思路加新范围句的那一臂，比只删旧叙述的领域页没有少读 token，完成率的差别判不了。开不开都照写、照存这一段。 |
 
 ### `[taxonomy]` 和 `[git]`

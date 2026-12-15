@@ -107,6 +107,11 @@ class VaultLayout:
         ``_home.json`` for the home page."""
         return f'{self.data}/secondbrain/guide'
 
+    @property
+    def regroup_hints(self) -> str:
+        """The owner's hints for `sb regroup` splits, written by hand (:mod:`secondbrain.split_hints`)."""
+        return f'{self.data}/secondbrain/regroup_hints.md'
+
     def guide_path(self, moc_title: str) -> str:
         return f'{self.guide_dir}/{moc_title}.json'
 

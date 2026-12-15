@@ -51,6 +51,13 @@ Choose the cheapest decision that brings the page within its lines:
      `lines.cohesion_ratio` times as densely as towards any sibling (see `cohesion`), unless the relations are sparse.
    - Each new pillar must hold at most `lines.grouped_capacity` items; a new pillar still past a line is sectioned in
      a later round.
+   - `owner_hints`, when the packet has them, are what the vault's owner wrote down about how this content divides
+     (for example: tool calling and the protocol for tools are close and stay together, while prompt design is a
+     different matter and stands alone). `together` hint: the cards of its terms stay in one new pillar. `alone`
+     hint: the cards of its terms stay in one new pillar that holds no other card of the page but the cards in no
+     section. `on_page` says which sections (or cards) each term names here. Follow them when you split or carve a
+     new domain; the program refuses a cut that breaks one. They do not ask for a split: `section` and `keep` stay
+     open when the page needs no cut.
 3. `new_domain` — carve members into a new domain (`slug`, `moc`, `question`, `pillars` as above). Only when
    `page.sections_can_fit` is false and the members form a subject that can be learned on its own.
 4. `keep` — leave the page as it is; give `argument` and `revisit_when` (the concrete evidence that should trigger

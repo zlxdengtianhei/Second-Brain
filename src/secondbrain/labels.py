@@ -547,6 +547,7 @@ GUIDE = {
     'zh': {
         'org_alias': '这个库怎样组织',
         'org_link': '先读一页：[[%s|%s]]（几层各是什么、支柱怎样拆、学习顺序怎样排、找卡从哪走、agent 读页先看哪几行）',
+        'org_link_after': '拿不准从哪走：[[%s|%s]]（几层各是什么、支柱怎样拆、学习顺序怎样排、找卡从哪走、agent 读页先看哪几行）',
         'row_scope': '· 讲：%s；别于%s',
         'row_not': '· 别于%s',
         'row_to': '（%s）',
@@ -592,6 +593,8 @@ GUIDE = {
         'org_alias': 'How this vault is organised',
         'org_link': 'Read first: [[%s|%s]] (what each level is, how pillars split, the learning order, where to start '
                     'finding a card, what an agent reads first)',
+        'org_link_after': 'Not sure where to go: [[%s|%s]] (what each level is, how pillars split, the learning order, '
+                          'where to start finding a card, what an agent reads first)',
         'row_scope': ' · covers: %s; not: %s',
         'row_not': ' · not: %s',
         'row_to': ' (%s)',
@@ -699,6 +702,12 @@ FORBIDDEN_PILLAR_SUBSTRINGS = ('其他', '其它', '杂项')
 
 #: The name a regroup packet gives the members of a sectioned pillar page in no section (``regroup.UNSECTIONED``).
 UNSECTIONED_IN_PACKET = {'zh': '（未分节）', 'en': '(in no section)'}
+
+#: The first words of the owner's split hints (:mod:`secondbrain.split_hints`), by kind; every language is read in any
+#: vault. The colons after them and the marks between terms, of either language.
+SPLIT_HINT_WORDS = {'together': ('together', '放一起'), 'alone': ('alone', '单拆')}
+SPLIT_HINT_COLONS = ':：'
+SPLIT_HINT_SEPARATORS = ',，、;；'
 
 #: The most characters of a split's reasons (``together``, ``apart`` of each new pillar), and the fewest: a sentence
 #: or two, as a reader reads them on the map page. By the language the answer is written in.

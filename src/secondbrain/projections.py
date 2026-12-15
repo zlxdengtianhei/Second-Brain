@@ -450,8 +450,9 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     else:
         review_line = T['review_no_extra'].format(install=labels.install_hint('review', labels.language()))
     home = [line.format(inbox=lay.inbox, review_link=review_line) for line in T['home']]
-    from .moc import org_link
-    home[2:2] = [org_link(lay), '']  # under the title: the organisation page, read first
+    from .moc import org_link, org_link_at_top
+    if org_link_at_top():
+        home[2:2] = [org_link(lay), '']  # under the title: the organisation page, read first
     waiting = sum(c.fm.get('status') == 'needs-review' for c in snapshot.cards.values())
     if conflicts is None:
         from .pipelines.ingest import open_conflicts
@@ -488,6 +489,8 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
                     line += G['home_scope'] % scopes[title]
                 home.append(line)
         home.append('')
+    if not org_link_at_top():  # after the domains ([maps] organisation_link = "after")
+        home += [org_link(lay), '']
     home += [T['stats_title'], '', stats, '', *T['maintenance']]
     files = {lay.home: '\n'.join(home).encode()}
     issues = []

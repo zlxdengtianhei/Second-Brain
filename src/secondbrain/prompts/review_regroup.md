@@ -20,6 +20,9 @@ Check that:
   parts of one thing (one long proof, the steps of one process), answer `revise` with a reason that says
   "one piece" (in a Chinese vault "内容一体"): the program then keeps the cards in one pillar and sections it.
 - For `new_domain`, the carved-out cards genuinely form a subject that can be learned on its own.
+- When `input.owner_hints` has hints, they are the owner's own view of how this content divides; the program has
+  checked that the cut does not break them. Judge the rest of the cut as above; do not revise a plan for following a
+  hint, and where a hint and the relations pull apart, the hint stands.
 - For `keep`, the argument is grounded in the member cards and `revisit_when` names concrete future evidence.
 - On the home page (`input.page.kind` is `home`), each group names a kind of subject a reader recognises, its domains
   belong to it, and two groups can be told apart.

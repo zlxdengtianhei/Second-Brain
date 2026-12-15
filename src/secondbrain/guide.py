@@ -48,16 +48,26 @@ SCHEMA_ID = 'sb.guide/1'
 #: A signal line (a recommended default, not a measured one): too loose and the texts stop matching the pillar, too tight and every ingest rewrites them;
 #: tuned by how many items `sb status` lists as stale after real ingests.
 JACCARD = 0.8
-#: Characters of a text, per language: (min, max).
+#: Characters of a text, per language: (min, max). ``not`` is a short phrase on the pillar's line of the map page:
+#: an agent reads every line of that page, and at 60 characters with every sibling named in full a map page of 21
+#: pillars cost four times the tokens of the hand-made page it replaced (about 25 characters, one or two siblings).
 LIMITS = {
-    'zh': {'not': (4, 60), 'summary': (20, 150), 'org': (40, 220), 'scope': (8, 45)},
-    'en': {'not': (10, 200), 'summary': (60, 500), 'org': (120, 700), 'scope': (20, 140)},
+    'zh': {'not': (4, 25), 'summary': (20, 150), 'org': (40, 220), 'scope': (8, 45)},
+    'en': {'not': (10, 80), 'summary': (60, 500), 'org': (120, 700), 'scope': (20, 140)},
 }
+#: Sibling pillars a pillar's ``not_to`` names at most: the one or two a reader would most likely take it for (the
+#: packet orders the siblings by the relations between their cards and this pillar's). More only when more siblings
+#: of the same split name this pillar (they are named back).
+NOT_TO_MAX = 2
 LEVELS = (1, 2, 3, 4, 5)
 #: Characters of a card's essence shown to the writer (its first sentence, clipped).
 ESSENCE_CHARS = {'zh': 70, 'en': 200}
-#: Pillar names of a map shown per map in the HOME job.
-HOME_PILLARS = 8
+#: Pillars of a map shown per map in the HOME job: the largest by cards, with their counts, so the line covers the
+#: map's largest parts and not only one of them.
+HOME_PILLARS = 5
+#: The version of what a HOME line is written to say (part of :func:`scope_basis`): lines written to an earlier
+#: version are written again.
+HOME_VERSION = 2
 PILLAR_ITEMS = ('scope', 'summary', 'levels')
 
 SCHEMA = {
@@ -130,8 +140,21 @@ def org_basis(shape: dict) -> str:
 
 
 def scope_basis(shape: dict) -> str:
-    """A map's line on HOME: its title, its domains' questions and its pillar names."""
-    return _h('scope', shape['map'], shape['questions'], [p['name'] for p in shape['pillars']])
+    """A map's line on HOME: what the line is to say (:data:`HOME_VERSION`), the map's title, its domains' questions
+    and its pillar names."""
+    return _h('scope', HOME_VERSION, shape['map'], shape['questions'], [p['name'] for p in shape['pillars']])
+
+
+def largest_pillars(shape: dict, n: int = HOME_PILLARS) -> list[dict]:
+    """``[{name, cards}]``: the ``n`` pillars of a map with the most cards, largest first (ties in page order)."""
+    rows = [{'name': p['name'], 'cards': len(p['members'])} for p in shape['pillars']]
+    return sorted(rows, key=lambda r: -r['cards'])[:n]
+
+
+def not_to_cap(must_name=(), split_siblings=()) -> int:
+    """How many siblings a pillar's ``not_to`` may name: :data:`NOT_TO_MAX`, or more when more siblings must be named
+    back."""
+    return max(NOT_TO_MAX, len(must_name), len(split_siblings))
 
 
 def jaccard(a, b) -> float:
@@ -168,9 +191,19 @@ def _pillar_current(entry: dict, loose: str, full: str, members: list) -> bool:
     return entry.get('basis_loose') == loose and jaccard(entry.get('members') or [], members) >= JACCARD
 
 
-def _texts(entry: dict) -> dict:
+def _scope_fits(entry: dict, language: str) -> bool:
+    """True when a stored scope is within today's limits: ``not`` within :data:`LIMITS` and ``not_to`` within
+    :func:`not_to_cap`. One written to wider limits is out of date (`sb guide` writes it again; until then its page
+    line has no scope)."""
+    lo, hi = LIMITS[language]['not']
+    to = [n for n in entry.get('not_to') or [] if isinstance(n, str)]
+    split = entry.get('split') if isinstance(entry.get('split'), dict) else {}
+    return lo <= len(entry['not'].strip()) <= hi and len(to) <= not_to_cap(split_siblings=split.get('siblings') or ())
+
+
+def _texts(entry: dict, language: str) -> dict:
     out = {}
-    if isinstance(entry.get('not'), str) and entry['not'].strip():
+    if isinstance(entry.get('not'), str) and entry['not'].strip() and _scope_fits(entry, language):
         out['scope'] = {'not': entry['not'], 'not_to': [n for n in entry.get('not_to') or [] if isinstance(n, str)]}
     if isinstance(entry.get('summary'), str) and entry['summary'].strip():
         out['summary'] = entry['summary']
@@ -189,7 +222,7 @@ def map_view(doc: dict, shape: dict, cards: dict, language: str) -> dict:
         entry = entries.get(p['name'])
         loose, full, members = pillar_basis(shape, p)
         if _pillar_current(entry, loose, full, members):
-            texts, shown = _texts(entry), {}
+            texts, shown = _texts(entry, language), {}
             if 'scope' in texts:
                 shown['not'] = texts['scope']['not']
                 shown['not_to'] = [n for n in texts['scope']['not_to'] if n in names and n != p['name']]
@@ -249,7 +282,8 @@ def _one_way(doc: dict, shape: dict, name: str, current: dict) -> list[str]:
 def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dict]:
     """What `sb guide` would write: one row per job, ``{target, map, pillar?, write, reasons, ...}``, pillars first,
     then each map's paragraph, then HOME (``maps`` limits it to those maps). ``reasons`` per item: ``missing`` (never
-    written), ``basis`` (written from what has changed since), ``one_way`` (a split sibling names this pillar and this
+    written), ``basis`` (written from what has changed since), ``limits`` (a scope written to wider limits than
+    :data:`LIMITS` and :data:`NOT_TO_MAX`), ``one_way`` (a split sibling names this pillar and this
     pillar does not name it back). Items recorded as ``unresolved`` for the current basis are listed in ``unresolved``
     and not written again unless ``force``. Pure."""
     language = _language(snapshot)
@@ -268,7 +302,7 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
             loose, full, members = pillar_basis(shape, p)
             entry = (doc.get('pillars') or {}).get(p['name'])
             fresh = _pillar_current(entry, loose, full, members)
-            texts = _texts(entry) if fresh else {}
+            texts = _texts(entry, language) if fresh else {}
             write, reasons = [], {}
             for item in ('scope', 'summary'):
                 key = f'pillar:{p["name"]}:{item}'
@@ -282,7 +316,9 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
                                                 'reason': held.get('reason')})
                         continue
                     write.append(item)
-                    reasons[item] = 'missing' if not entry else 'basis'
+                    reasons[item] = ('missing' if not entry else
+                                     'limits' if fresh and item == 'scope' and str(entry.get('not') or '').strip()
+                                     else 'basis')
             if 'scope' not in write and 'scope' in texts and _one_way(doc, shape, p['name'], current):
                 write.append('scope')
                 reasons['scope'] = 'one_way'
@@ -412,6 +448,18 @@ def _relations(ids: set, cards: dict) -> list:
     return out
 
 
+def _links_between(a: set, b: set, cards: dict) -> int:
+    """Relations of any type between the cards of ``a`` and of ``b``, either way."""
+    n = 0
+    for here, there in ((a, b), (b, a)):
+        for cid in here:
+            card = cards.get(cid)
+            for rel in (card.fm.get('relations') or []) if card is not None else []:
+                if isinstance(rel, dict) and rel.get('target') in there:
+                    n += 1
+    return n
+
+
 def packet_of(root: Path, snapshot, row: dict, pointers=None) -> tuple[dict, dict]:
     """The frozen input of one job of :func:`scan`, and what the program keeps beside it (the basis the texts are
     stored with; never shown to a model): ``(packet, keep)``."""
@@ -442,12 +490,17 @@ def packet_of(root: Path, snapshot, row: dict, pointers=None) -> tuple[dict, dic
                              **({'in_no_section': [c['id'] for c in cards if c['id'] not in placed]}
                                 if p['sections'] else {})},
                   'cards': cards, 'relations': _relations(set(p['members']), snapshot.cards),
-                  'siblings': [{'name': q['name'], 'why': q['why'],
-                                **({'not': current[q['name']]['not'], 'not_to': current[q['name']]['not_to']}
-                                   if 'not' in current.get(q['name'], {}) else {})}
-                               for q in shape['pillars'] if q['name'] != p['name'] and q['members']],
+                  # the siblings a reader would most likely take this pillar for first: most relations between
+                  # their cards and this pillar's (ties in page order)
+                  'siblings': sorted(({'name': q['name'], 'why': q['why'],
+                                       'links': _links_between(set(p['members']), set(q['members']), snapshot.cards),
+                                       **({'not': current[q['name']]['not'], 'not_to': current[q['name']]['not_to']}
+                                          if 'not' in current.get(q['name'], {}) else {})}
+                                      for q in shape['pillars'] if q['name'] != p['name'] and q['members']),
+                                     key=lambda r: -r['links']),
                   **({'split': {k: split[k] for k in ('together', 'apart', 'siblings')}} if split else {}),
-                  'must_name': must, 'level_ids': list(row.get('level_ids') or [])}
+                  'must_name': must, 'not_to_max': not_to_cap(must),
+                  'level_ids': list(row.get('level_ids') or [])}
         keep = {'basis': full, 'basis_loose': loose, 'members': members,
                 'levels': {cid: level_basis(snapshot.cards[cid], language)
                            for cid in packet['level_ids'] if cid in snapshot.cards},
@@ -472,7 +525,8 @@ def packet_of(root: Path, snapshot, row: dict, pointers=None) -> tuple[dict, dic
         all_shapes = shapes(snapshot, pointers)
         current = home_view(_home_doc(snapshot), all_shapes)
         packet = {**head, 'maps': [{'map': s['map'], 'questions': s['questions'],
-                                    'pillars': [p['name'] for p in s['pillars']][:HOME_PILLARS],
+                                    'largest_pillars': largest_pillars(s),
+                                    'pillars': len(s['pillars']),
                                     'cards': len({c for p in s['pillars'] for c in p['members']}),
                                     **({'scope': current[s['map']]} if s['map'] in current else {})}
                                    for s in all_shapes]}
@@ -549,6 +603,10 @@ def validate(packet: dict, candidate: dict) -> dict:
                                     if name not in wrong else 'not_to: a pillar does not point at itself')
                 if siblings and not to:
                     problems.append('not_to: name the sibling pillars that take what this pillar leaves out')
+                cap = packet.get('not_to_max', NOT_TO_MAX)
+                if len(to) > cap:
+                    problems.append(f'not_to: at most {cap} siblings, the ones a reader would most likely take this '
+                                    f'pillar for (siblings lists them by links first); it names {len(to)}')
                 lacking = [x for x in packet.get('must_name') or [] if x not in to]
                 if lacking:
                     problems.append(f'not_to: {lacking} came from the same split and name this pillar in their '
