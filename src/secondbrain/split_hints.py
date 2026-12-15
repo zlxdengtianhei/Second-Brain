@@ -22,7 +22,10 @@ The hints bind only a cut into pillars (``split_pillars``, ``new_domain``); a ``
 pillar. A hint whose terms are not on the page says nothing about it. They go into the regroup packet
 (``owner_hints``, with what each term found on the page), the writer and the reviewer are told to follow them, and
 :func:`check` refuses a cut that breaks one, naming the hint. Without the file the packet and the checks are as they
-were. :func:`report` lists the terms found nowhere in the vault (`sb status`, `sb regroup --scan`).
+were. :func:`report` lists, for `sb status` and `sb regroup --scan`, the terms found nowhere in the vault and, for
+each term, the pillar pages where it names something and whether by section name or by card title: a short term that
+no section of a page holds can name a few cards of that page by their title, and an ``alone`` hint then asks a split of
+that page for a pillar of those cards alone, which the writer may not be able to give.
 """
 from __future__ import annotations
 
@@ -148,10 +151,31 @@ def check(hints: list[dict], targets: list[tuple[str, list]], members: list[dict
     return problems
 
 
+def placements(snapshot, hints: list[dict]) -> list[dict]:
+    """Where each term of ``hints`` names something, as each pillar page's regroup packet would have it
+    (:func:`resolve` on :func:`secondbrain.regroup.hint_members`): ``[{line, term, pages: [{domain, pillar, by,
+    sections?, cards}]}]``, ``by`` ``section`` (``sections`` the names) or ``title``, ``cards`` how many."""
+    from .regroup import hint_members
+    pages = hint_members(snapshot) if hints else []
+    out = []
+    for hint in hints:
+        for term in hint['terms']:
+            where = []
+            for domain, pillar, members in pages:
+                found = resolve(term, members)
+                if found:
+                    where.append({'domain': domain, 'pillar': pillar,
+                                  'by': 'section' if 'sections' in found else 'title',
+                                  **({'sections': found['sections']} if 'sections' in found else {}),
+                                  'cards': len(found['cards'])})
+            out.append({'line': hint['line'], 'term': term, 'pages': where})
+    return out
+
+
 def report(snapshot) -> dict | None:
     """What `sb status` and `sb regroup --scan` show of the hints file: ``{path, hints, not_found: [{line, term}],
-    unread: [line]}`` (a term is not found when no section of any map and no card title holds it); None without a
-    file."""
+    unread: [line], terms}`` (a term is not found when no section of any map and no card title holds it; ``terms``
+    is :func:`placements`, where each term names what, page by page); None without a file."""
     loaded = load(snapshot)
     if loaded is None:
         return None
@@ -166,4 +190,11 @@ def report(snapshot) -> dict | None:
             if not any(key in s for s in sections) and not any(key in t for t in titles):
                 missing.append({'line': hint['line'], 'term': term})
     return {'path': loaded['path'], 'hints': len(loaded['hints']), 'not_found': missing,
-            'unread': loaded['unread'], **({'unreadable': True} if loaded.get('unreadable') else {})}
+            'unread': loaded['unread'], 'terms': placements(snapshot, loaded['hints']),
+            **({'unreadable': True} if loaded.get('unreadable') else {})}
+
+
+def by_title(reported: dict | None) -> bool:
+    """True when a term of the :func:`report` names cards by their title on some page (no section name there holds
+    it)."""
+    return any(p['by'] == 'title' for t in (reported or {}).get('terms') or () for p in t['pages'])

@@ -21,8 +21,8 @@ Design notes relevant to consumers:
 * ``Projection.files`` contains generated markdown under ``20_MOCs``
   (root ``20_MOCs/<title>.md`` plus ``20_MOCs/<title>/NN<stem>--NN.md`` pages)
   and the organisation page (``[layout] organisation``, from a template:
-  :func:`secondbrain.projections.org_page`), which every map page links in
-  its first lines or after its pillars (``[maps] organisation_link``). Store writes these; nothing else (old pages, HOME) is
+  :func:`secondbrain.projections.org_page`), which every map page links after
+  its pillars or in its first lines (``[maps] organisation_link``). Store writes these; nothing else (old pages, HOME) is
   touched here.
 * A MOC is rebuilt atomically: an ``affected_domains`` entry expands to every
   domain that shares that MOC (so editing a card of ``attention`` rebuilds the

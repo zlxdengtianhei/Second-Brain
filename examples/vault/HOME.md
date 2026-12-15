@@ -1,7 +1,5 @@
 # HOME — SecondBrain
 
-Read first: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
-
 ## Today's review
 
 ```secondbrain-review
@@ -27,6 +25,8 @@ The dashboard comes from the SecondBrain Review plugin; without the plugin the b
 
 - [[20_MOCs/Reasoning with Data|Reasoning with Data]] · cards: 12
 - [[20_MOCs/Computing Foundations|Computing Foundations]] · cards: 17
+
+Not sure where to go: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## Inventory
 

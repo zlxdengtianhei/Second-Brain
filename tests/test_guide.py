@@ -409,18 +409,18 @@ def test_the_organisation_page_is_linked_in_one_line_from_home_and_every_map_pag
     files = moc.build_mocs(snapshot).files
     org = files['ORGANISATION.md'].decode('utf-8')
     assert org.startswith('# 这个库怎样组织\n') and f'- [[20_MOCs/{COMP}|{COMP}]]' in org
-    line = labels.guide('zh')['org_link'] % ('ORGANISATION', '这个库怎样组织')
+    line = labels.guide('zh')['org_link_after'] % ('ORGANISATION', '这个库怎样组织')  # the default: after the list
     for title in (LEARN, STATS, COMP):
         text = files[f'20_MOCs/{title}.md'].decode('utf-8')
         assert f'\n{line}\n' in text and f'- {line}' not in text  # a line of text with a link, not a list item
     home = projections.entry_projection(snapshot, __import__('datetime').date(2026, 12, 14)).files['HOME.md'].decode()
-    assert home.startswith('# HOME — SecondBrain\n\n' + line + '\n')
+    assert home.count(line) == 1 and not home.startswith('# HOME — SecondBrain\n\n' + line)
     assert '\n### 学习科学\n' in home and '\n## 学习科学\n' not in home  # a track heading under the domains entry
     from secondbrain.layout import VaultLayout
     renamed = replace(snapshot, layout=VaultLayout(organisation='这个库怎样组织.md'))
     out = moc.build_mocs(renamed).files
     assert '这个库怎样组织.md' in out and 'ORGANISATION.md' not in out
-    assert '先读一页：[[这个库怎样组织|这个库怎样组织]]' in out[f'20_MOCs/{COMP}.md'].decode('utf-8')
+    assert '拿不准从哪走：[[这个库怎样组织|这个库怎样组织]]' in out[f'20_MOCs/{COMP}.md'].decode('utf-8')
 
 
 def test_english_guide_text_carries_no_chinese_and_reaches_every_guide_label():
@@ -431,7 +431,8 @@ def test_english_guide_text_carries_no_chinese_and_reaches_every_guide_label():
     text = '\n'.join(v.decode('utf-8') for v in files.values())
     import re
     assert not re.search(r'[一-鿿]', text)
-    used = {k for k in labels.guide('en') if not k.startswith('org_') or k in ('org_alias', 'org_link', 'org_heading')}
+    used = {k for k in labels.guide('en')
+            if not k.startswith('org_') or k in ('org_alias', 'org_link_after', 'org_heading')}  # the default place
     for key in used - {'home_scope', 'org_stale', 'row_not'}:
         value = labels.guide('en')[key]
         for part in re.split(r'%[sd]', value):
@@ -606,3 +607,16 @@ def test_where_the_organisation_page_is_linked(vault, where):
         assert home.index(line) > domains_end and not home.startswith('# HOME — SecondBrain\n\n' + line)
     with pytest.raises(ValueError, match='organisation_link must be one of'):
         config.MapsConfig(organisation_link='bottom')
+
+
+def test_the_organisation_link_is_after_the_lists_by_default(vault):
+    # the default from the measurement of both places (the 60-question tree test): after the list
+    assert config.MapsConfig().organisation_link == config.Settings().maps.organisation_link == 'after'
+    import tomllib
+    assert tomllib.loads(config.EXAMPLE)['maps']['organisation_link'] == 'after'  # the example config says the same
+    config.activate(replace(config.Settings(), card_language='zh'))
+    run_guide(vault)
+    snapshot = read_snapshot(vault)
+    line = labels.guide('zh')['org_link_after'] % ('ORGANISATION', '这个库怎样组织')
+    text = moc.build_mocs(snapshot).files[f'20_MOCs/{COMP}.md'].decode('utf-8')
+    assert text.index(line) > text.index('03·系统') and labels.guide('zh')['org_link'].split('：')[0] not in text

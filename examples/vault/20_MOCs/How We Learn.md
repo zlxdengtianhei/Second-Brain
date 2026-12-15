@@ -5,13 +5,13 @@ BC-list-note-field: down
 
 _This map covers: learning | 4 generated pages, this one included_
 
-Read first: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
-
 ## Pillars
 
 - [[20_MOCs/How We Learn/01Memory--01.md|01·Memory]] (cards: 2)
 - [[20_MOCs/How We Learn/02Studystrategies--01.md|02·Study strategies]] (cards: 11)
 - [[20_MOCs/How We Learn/03Instruction--01.md|03·Instruction]] (cards: 0)
+
+Not sure where to go: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## How the pillars connect
 

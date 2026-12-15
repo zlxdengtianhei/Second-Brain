@@ -251,11 +251,13 @@ class MapsConfig:
     #: no tokens against the map page that only drops the old narrative, and the completion difference could not be
     #: told. The paragraph is written and kept either way (`sb guide`), so turning it on needs no new model call.
     organisation_paragraph: bool = False
-    #: Where HOME and each map page link the organisation page: ``top``, under the title (read first), or ``after``,
-    #: after the list of domains (HOME) or of pillars (a map page). ``top`` by default until it is measured: with the
-    #: link at the top, walkers of the 60-question tree test clicked it first and came back in 73 to 126 of 180 walks;
-    #: an earlier round that made it a line without a link found cards worse. The two places are the two arms.
-    organisation_link: str = 'top'
+    #: Where HOME and each map page link the organisation page: ``after``, after the list of domains (HOME) or of
+    #: pillars (a map page), reading "not sure where to go", or ``top``, under the title (read first). ``after`` by
+    #: default, from the measurement of both: in the 60-question tree test the walkers with the link at the top
+    #: clicked it first in about half of the walks and came back, read more tokens and returned more often, while
+    #: with it after the list they finished as many tasks or more. A line without a link found cards worse in an
+    #: earlier round, so the link stays in both places.
+    organisation_link: str = 'after'
 
     def __post_init__(self):
         for name in ('representatives', 'organisation_paragraph'):
@@ -612,8 +614,8 @@ representatives = false      # name 2-3 representative cards per section on outl
                              # apart from the other changes of the same sample; docs/configuration.md)
 organisation_paragraph = false  # the map's organisation paragraph (`sb guide`) on its map page (off: measured
                                 # apart, it saved no tokens; docs/configuration.md)
-organisation_link = "top"    # top | after: link the organisation page under the title of HOME and the map pages,
-                             # or after their list of domains / pillars (docs/configuration.md)
+organisation_link = "after"  # after | top: link the organisation page after the list of domains / pillars of
+                             # HOME and the map pages, or under their title (docs/configuration.md)
 
 [git]
 commit = false

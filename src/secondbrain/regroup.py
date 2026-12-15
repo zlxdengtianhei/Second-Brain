@@ -238,6 +238,44 @@ def _reading(page) -> dict:
                           'cohesion_ratio': pagelines.SPLIT_COHESION_RATIO} if page.kind == 'pillar' else {})}}
 
 
+def _section_of(snapshot, page, pillar_mems) -> dict:
+    """``{card id: section name}`` as a pillar page's regroup packet gives it: the page's sections (a four-level
+    pillar's topics) and, on a sectioned page, the members in no section as one more section."""
+    section_of = {cid: g.name for g in page.groups if g.kind in ('section', 'topic') for cid in g.items}
+    if section_of:
+        unsectioned = UNSECTIONED[_language(snapshot)]
+        section_of.update({m.card_id: unsectioned for m in pillar_mems
+                           if m.card_id in snapshot.cards and m.card_id not in section_of})
+    return section_of
+
+
+def hint_members(snapshot, pointer_rows=None) -> list[tuple[str, str, list[dict]]]:
+    """``[(domain, pillar, members)]`` for every pillar page, ``members`` (``{id, title, section?}``) as the page's
+    regroup packet gives them to :func:`secondbrain.split_hints.for_page`: what `sb status` reads to show, page by page,
+    what each term of the owner's hints names (:func:`secondbrain.split_hints.report`)."""
+    from .moc import page_plan
+    if pointer_rows is None:
+        from . import pointers as pointer_store
+        pointer_rows = pointer_store.load(snapshot.root) if getattr(snapshot, 'root', None) else []
+    by_page: dict = {}
+    for m in membership.members(snapshot, pointer_rows):
+        if m.pillar and m.card_id in snapshot.cards:
+            by_page.setdefault((m.domain, m.pillar), []).append(m)
+    out = []
+    for page in pagelines.whole(page_plan(snapshot, pointers=pointer_rows)):
+        if page.kind != 'pillar':
+            continue
+        for domain in page.domains:
+            mems = by_page.get((domain, page.pillar))
+            if not mems:
+                continue
+            section_of = _section_of(snapshot, page, mems)
+            out.append((domain, page.pillar, [{'id': m.card_id, 'title': snapshot.cards[m.card_id].title,
+                                               **({'section': section_of[m.card_id]} if m.card_id in section_of
+                                                  else {})} for m in mems]))
+    return out
+
+
 def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> dict:
     """The single-batch evidence packet for one page: a pillar page (its members, sections and Louvain hints) or,
     with ``pillar=None``, the map's root page (its pillars and groups)."""
@@ -268,11 +306,8 @@ def evidence(snapshot, domain: str, pillar: str | None, pointer_rows=None) -> di
         raise ValueError(f'no members under pillar {pillar!r} of domain {domain!r}')
     member_ids = {m.card_id for m in pillar_mems if m.card_id in snapshot.cards}
     via_map = {m.card_id: m.via for m in pillar_mems}
-    section_of = {cid: g.name for g in page.groups if g.kind in ('section', 'topic') for cid in g.items}
+    section_of = _section_of(snapshot, page, pillar_mems)
     unsectioned = UNSECTIONED[_language(snapshot)]
-    if section_of:  # a sectioned page: its members in no section are one more section of the packet
-        section_of.update({m.card_id: unsectioned for m in pillar_mems
-                           if m.card_id in snapshot.cards and m.card_id not in section_of})
     try:
         groups, scattered = topics.partition(snapshot, member_ids)
     except ImportError:

@@ -120,7 +120,12 @@ holds no other card of the page but those in no section. The hints about a page 
 with what each term found there), the writer and the reviewer are told to follow them, and a split or a new domain
 that breaks one is refused with the hint named; `section` and `keep` cut no pillar and are not bound. A vault without
 the file is regrouped as before. `sb status` (`regroup_hints`) and `sb regroup --scan` (`hints`) list the terms no
-section name and no card title holds, and list items that are no hint (`unread`). The file is kept apart from the
+section name and no card title holds, list items that are no hint (`unread`), and, for each term, the pillar pages
+where it names something, by section name or by card title (`terms`: `by`, `sections`, `cards`). Check them after
+writing the file: a short term that no section of a page holds can name a few cards of that page by their title, and
+an `alone` hint then asks that page's split for a pillar of those cards alone, which the writer may not be able to
+give (`sb status` says so in `regroup_hints_title_hint`); writing the term as the section is named keeps it to the
+sections. The file is kept apart from the
 taxonomy because `sb curate` replaces a taxonomy's pillars whole and a split renames them; a hint names content, which
 outlives both.
 
@@ -186,7 +191,7 @@ written from, so only texts that no longer match are written again:
 
 The map pages no longer show the taxonomy's narrative: written for the pillars of its time, it no longer matched them
 after splits. It stays in the taxonomy for `sb curate`, `sb explain` and `sb export`. HOME and every map page link, in one line
-under the title (or, with `[maps] organisation_link = "after"`, after the list of domains or pillars, as "Not sure where to go: …"), the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
+after the list of domains or pillars, as "Not sure where to go: …" (or, with `[maps] organisation_link = "top"`, under the title, as "Read first: …"), the organisation page (`[layout] organisation`, `ORGANISATION.md` by default): how the levels, the
 lines, splits and the learning order work, how to find a card and what an agent reads first, and per map the reason of
 its latest split. A template writes it with the map pages; no model does.
 

@@ -119,7 +119,36 @@ def test_terms_found_nowhere_are_reported_by_status_and_the_scan(tmp_path, lines
     assert 'regroup_hints' not in sb('status') and 'hints' not in sb('regroup', '--scan')
     write_hints(root, '- together: 向量, 没有这个主题', '- alone: 卡12', '- 一条写错的')
     status = sb('status')
-    assert status['regroup_hints'] == {'path': HINTS, 'hints': 2, 'not_found': [{'line': 5, 'term': '没有这个主题'}],
-                                       'unread': [7]}
+    assert {k: v for k, v in status['regroup_hints'].items() if k != 'terms'} == {
+        'path': HINTS, 'hints': 2, 'not_found': [{'line': 5, 'term': '没有这个主题'}], 'unread': [7]}
+    assert [t['pages'] for t in status['regroup_hints']['terms'] if t['term'] == '没有这个主题'] == [[]]
     assert 'regroup_hints_hint' in status
     assert sb('regroup', '--scan')['hints'] == status['regroup_hints']
+
+
+def test_status_and_the_scan_say_where_each_term_points_by_section_or_by_title(tmp_path, lines, capsys):  # noqa: F811
+    # a short term that no section name holds names cards by title, on this page and on others: the owner sees where
+    root, ids = build_vault(tmp_path)
+
+    def sb(*argv):
+        assert cli.main(['--vault', str(root), *argv]) == 0
+        return json.loads(capsys.readouterr().out)
+    write_hints(root, '- together: 向量, 评估', '- alone: 向量节')
+    status = sb('status')
+    assert 'regroup_hints_title_hint' in status
+    assert status['regroup_hints']['terms'] == [
+        {'line': 5, 'term': '向量', 'pages': [{'domain': 'rag', 'pillar': '大支柱', 'by': 'section',
+                                              'sections': ['向量节'], 'cards': 5}]},
+        {'line': 5, 'term': '评估', 'pages': [{'domain': 'rag', 'pillar': '评估', 'by': 'title', 'cards': 2}]},
+        {'line': 6, 'term': '向量节', 'pages': [{'domain': 'rag', 'pillar': '大支柱', 'by': 'section',
+                                                'sections': ['向量节'], 'cards': 5}]}]
+    assert sb('regroup', '--scan')['hints'] == status['regroup_hints']
+    write_hints(root, '- alone: 卡1')  # 卡10-卡14 on the big page, 评估卡1 on the other: both by title
+    terms = sb('status')['regroup_hints']['terms']
+    assert terms == [{'line': 5, 'term': '卡1', 'pages': [
+        {'domain': 'rag', 'pillar': '大支柱', 'by': 'title', 'cards': 5},
+        {'domain': 'rag', 'pillar': '评估', 'by': 'title', 'cards': 1}]}]
+    # the same reading as the packet of the page (what the writer is held to)
+    assert len(packet(root)['owner_hints'][0]['on_page']['卡1']['cards']) == 5
+    write_hints(root, '- alone: 向量节')
+    assert 'regroup_hints_title_hint' not in sb('status')  # by section only: no hint

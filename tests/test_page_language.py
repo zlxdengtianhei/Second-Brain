@@ -10,7 +10,8 @@ table of contents and folded sections, and grouped map pages got a table of cont
 fixture gained a long sectioned pillar for it, and the pages it had before changed only on map A's root page;
 recorded with ``[maps] representatives`` off, the default); and again when the map root pages stopped showing the
 taxonomy's narrative and gained a line linking the organisation page, which the build now writes too (branch
-sb-form-v2-c; nothing else changed). The fixture is small, so these tests lower
+sb-form-v2-c; nothing else changed); and again when that line moved after the pillars by default (``[maps]
+organisation_link = "after"``, branch sb-form-v2-d; only that line changed, on the two map root pages). The fixture is small, so these tests lower
 the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations
@@ -167,9 +168,9 @@ def test_entry_docs_are_empty_by_default(tmp_path):
     assert VaultLayout().entry_docs == ()
     files = home_and_docs(tmp_path, 'en')
     assert set(files) == {'HOME.md'}
-    head = files['HOME.md'].split('## Maps')[0]
-    # no doc links (and no review page yet): only the organisation page, linked under the title
-    assert head.count('[[') == 1 and '\nRead first: [[ORGANISATION|How this vault is organised]]' in head
+    head, maps = files['HOME.md'].split('## Maps')
+    # no doc links (and no review page yet) above the maps; the organisation page is linked after them (the default)
+    assert head.count('[[') == 0 and '\nNot sure where to go: [[ORGANISATION|How this vault is organised]]' in maps
 
 
 @pytest.mark.parametrize('language, name, title', [

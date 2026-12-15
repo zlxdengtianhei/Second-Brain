@@ -100,6 +100,11 @@ class Service:
                 **({'regroup_hints_hint': 'terms of the regroup hints file that no section name and no card title '
                                           'holds: they bind no split until a page holds them; check the spelling'}
                    if hints_report and (hints_report['not_found'] or hints_report['unread']) else {}),
+                **({'regroup_hints_title_hint': 'a term of the regroup hints file names cards by their title on a page '
+                                                'where no section name holds it (`by: title` in regroup_hints.terms): '
+                                                'a split of that page has to keep those cards as the hint says. To '
+                                                'bind only sections, write the term as the section is named'}
+                   if split_hints.by_title(hints_report) else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
                 **({'map_issues_hint': 'sb refresh lists each one'} if map_issues else {}),
