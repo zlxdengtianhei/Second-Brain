@@ -13,6 +13,8 @@ import re
 
 _HEADING = re.compile(r'(?m)^#{1,6}\s')
 _SENTENCE_END = re.compile(r'(?<=[。！？!?；;])|(?<=[.!?])(?=\s)')
+#: Where a sentence ends, in either language (also read by :func:`secondbrain.guide.first_sentence`).
+SENTENCE_END = _SENTENCE_END
 
 
 def _blocks(text: str) -> list[tuple[int, int, bool]]:

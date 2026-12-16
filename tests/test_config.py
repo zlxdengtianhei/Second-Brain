@@ -87,6 +87,8 @@ commit = true
     ('[ingest]\nafter_ingest = "delete"\n', 'after_ingest'),
     ('[executor.reviewer]\nkind = "gemini"\n', 'kind'),
     ('[cards]\nlanguage = "fr"\n', 'language'),
+    ('[maps]\nrepresentatives = "yes"\n', 'representatives'),
+    ('[maps]\nreps = true\n', 'Unknown'),
 ])
 def test_invalid_config_is_rejected_with_a_reason(tmp_path, text, message):
     with pytest.raises(ValueError, match=message):
@@ -126,3 +128,9 @@ def test_state_dir_from_config_unless_env_overrides(tmp_path, monkeypatch):
     assert config.state_dir() == (tmp_path / 'configured-state')
     monkeypatch.setenv('SECONDBRAIN_STATE_DIR', str(tmp_path / 'env-state'))
     assert config.state_dir() == (tmp_path / 'env-state')
+
+
+def test_maps_representatives_are_off_unless_the_config_turns_them_on(tmp_path):
+    assert config.load(tmp_path / 'absent.toml').maps.representatives is False
+    assert config.load(write(tmp_path, config.EXAMPLE)).maps.representatives is False
+    assert config.load(write(tmp_path, '[maps]\nrepresentatives = true\n')).maps.representatives is True

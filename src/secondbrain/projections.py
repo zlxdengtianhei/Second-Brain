@@ -450,6 +450,13 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     else:
         review_line = T['review_no_extra'].format(install=labels.install_hint('review', labels.language()))
     home = [line.format(inbox=lay.inbox, review_link=review_line) for line in T['home']]
+    from .moc import org_link, org_link_at_top
+    # link the organisation page only when it exists or this write makes it (`sb refresh` writes it with the map
+    # pages), so the link resolves; HOME links it from its next write after that
+    org = lay.organisation in set(final_paths) or (snapshot.root is not None
+                                                   and (snapshot.root / lay.organisation).is_file())
+    if org and org_link_at_top():
+        home[2:2] = [org_link(lay), '']  # under the title: the organisation page, read first
     waiting = sum(c.fm.get('status') == 'needs-review' for c in snapshot.cards.values())
     if conflicts is None:
         from .pipelines.ingest import open_conflicts
@@ -464,9 +471,13 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
     if lay.entry_docs:
         home += [' · '.join(f'[[{name[:-3]}]]' for name in lay.entry_docs), '']
     home += [T['domains_title'], '']
+    from . import guide
+    scopes = guide.home_view((getattr(snapshot, 'guides', None) or {}).get('home') or {},
+                             guide.shapes(snapshot)) if (getattr(snapshot, 'guides', None) or {}).get('home') else {}
+    G = labels.guide()
     seen = set()
-    for track in catalog['tracks']:
-        home.extend([f'## {track["title"]}', ''])
+    for track in catalog['tracks']:  # a track is a group of the domains entry, one heading level below it
+        home.extend([f'### {track["title"]}', ''])
         for d in track['domains']:
             title = catalog['domains'][d]['moc']
             if title not in seen:
@@ -478,8 +489,12 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
                 line = T['map_line'].format(path=f'{lay.mocs}/{title}', title=title, n=len(unique_ids))
                 if ptr_n > 0:
                     line += T['map_line_pointers'].format(n=ptr_n)
+                if title in scopes:
+                    line += G['home_scope'] % scopes[title]
                 home.append(line)
         home.append('')
+    if org and not org_link_at_top():  # after the domains ([maps] organisation_link = "after")
+        home += [org_link(lay), '']
     home += [T['stats_title'], '', stats, '', *T['maintenance']]
     files = {lay.home: '\n'.join(home).encode()}
     issues = []
@@ -524,6 +539,62 @@ def entry_projection(snapshot, today: date, *, final_paths=(), removed_paths=(),
             _validate_generated_document(candidate, name)
             files[name] = candidate
     return Projection(files, {'cards': len(snapshot.cards), 'domains': len(catalog['domains']), 'directories': directory_counts}, issues)
+
+
+def org_page(snapshot, lay=None) -> str:
+    """The organisation page (``[layout] organisation``): how the engine organises the pages, from the template of
+    :func:`secondbrain.labels.guide` with the lines of :mod:`secondbrain.pagelines`, then one line per map, with the
+    latest split of its pillars as `sb guide` keeps it (why the new pillars are apart). No model writes it: it says
+    what the engine does, which changes with the engine, not with the cards."""
+    from . import pagelines
+    lay = lay or _layout(snapshot)
+    G = labels.guide()
+    catalog = snapshot.catalog if isinstance(snapshot.catalog, dict) else {}
+    titles = sorted({m['moc'] for m in (catalog.get('domains') or {}).values()
+                     if isinstance(m, dict) and isinstance(m.get('moc'), str) and m['moc']})
+    lines = [line.format(title=G['org_alias'], home=lay.home[:-3], fold=pagelines.FOLD_FROM,
+                         group=pagelines.GROUP_ITEMS, map_items=pagelines.MAP_UNGROUPED_ITEMS,
+                         home_items=pagelines.HOME_TRACK_ITEMS, split=pagelines.PILLAR_SPLIT_FROM)
+             for line in G['org_page']]
+    docs = (getattr(snapshot, 'guides', None) or {}).get('maps') or {}
+    from .moc import _safe_segment
+    for title in titles:
+        line = G['org_map'].format(path=f'{lay.mocs}/{_safe_segment(title, "moc")}', title=title)
+        splits = [(e['split'].get('at') or '', name, e['split'].get('apart') or '')
+                  for name, e in sorted(((docs.get(title) or {}).get('pillars') or {}).items())
+                  if isinstance(e, dict) and isinstance(e.get('split'), dict) and e['split'].get('apart')]
+        if splits:
+            latest = max(at for at, _n, _a in splits)
+            line += G['org_split'].format(split=G['org_split_sep'].join(
+                G['org_split_one'].format(name=n, apart=a) for at, n, a in splits if at == latest))
+        lines.append(line)
+    return '\n'.join(lines).rstrip('\n') + '\n'
+
+
+def home_page(snapshot):
+    """What the home page lists, as :mod:`secondbrain.pagelines` measures it: one group per track of the catalog,
+    named by its title, its items the maps it lists (a map shared by several domains once, in the first track that
+    names one of them, as :func:`entry_projection` writes it). ``None`` without a catalog with domains."""
+    from .pagelines import Group, PageSpec
+    catalog = snapshot.catalog if isinstance(snapshot.catalog, dict) else {}
+    domains = catalog.get('domains') or {}
+    if not domains:
+        return None
+    seen, groups = set(), []
+    for track in catalog.get('tracks') or []:
+        if not isinstance(track, dict):
+            continue
+        titles = []
+        for d in track.get('domains') or []:
+            title = (domains.get(d) or {}).get('moc') if isinstance(domains.get(d), dict) else None
+            if title and title not in seen:
+                seen.add(title)
+                titles.append(title)
+        groups.append(Group(str(track.get('title') or track.get('id') or ''), tuple(titles), 'track'))
+    from . import layout as layouts
+    lay = getattr(snapshot, 'layout', None) or (layouts.of(snapshot.root) if snapshot.root is not None
+                                                else layouts.VaultLayout())
+    return PageSpec('home', '', lay.home, tuple(domains), None, tuple(groups))
 
 
 def _layout(snapshot):

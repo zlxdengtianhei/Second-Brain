@@ -54,7 +54,7 @@ class Service:
             else:  # what `sb refresh` reports about the maps (counts only; it lists each one)
                 map_issues = Counter(i['code'] for i in build_mocs(s).issues)
         from .pipelines.ingest import open_conflicts
-        from .pagelines import GROUP_ITEMS, HEADINGS, UNGROUPED_ITEMS, hints
+        from .pagelines import GROUP_ITEMS, HEADINGS, MAP_UNGROUPED_ITEMS, PILLAR_SPLIT_FROM, UNGROUPED_ITEMS, hints
         from . import bridges
         conflicts = open_conflicts(self.root, s)
         waiting = self.needs_review()
@@ -68,18 +68,43 @@ class Service:
         from .regroup import lookup as regroup_lookup
         for h in page_hints['over_line']:  # a page past a line: the regroup result, or the sb regroup command
             h.update(regroup_lookup(self.root, s, h, ptr_rows))
+        from . import guide, split_hints
+        guide_report = guide.report(s, ptr_rows)
+        hints_report = split_hints.report(s)
         return {'cards': len(s.cards), 'missing_classification': sum(missing.values()),
                 'owner_items': {r: owner[r] for r in OWNER_REASONS if owner[r]},
                 **({'owner_items_hint': 'what waits for you, one list: sb status --owner-items'} if owner else {}),
-                'pages': {'over_line': page_hints['over_line'], 'retire': page_hints['retire']},
-                **({'pages_hint': f'map pages past a line (unheaded page > {UNGROUPED_ITEMS} items, > {HEADINGS} '
-                                  f'headings, or a heading over > {GROUP_ITEMS} items): `sb regroup --apply` sections '
-                                  'the page first, and splits a pillar or carves a new domain only when sections '
-                                  'cannot hold it and the new names pass the smell check; or it records keep with '
-                                  'when to look again'}
+                'pages': {'over_line': page_hints['over_line'], 'retire': page_hints['retire'],
+                          'balance': page_hints['balance']},
+                **({'pages_hint': f'map pages past a line (unheaded pillar page > {UNGROUPED_ITEMS} items or map page > '
+                                  f'{MAP_UNGROUPED_ITEMS} pillars, > {HEADINGS} '
+                                  f'headings, a heading over > {GROUP_ITEMS} items, or a pillar of > '
+                                  f'{PILLAR_SPLIT_FROM} cards): `sb regroup --apply` sections the page first, and '
+                                  'splits a pillar by content (each new pillar says why it is apart from its siblings) '
+                                  'or carves a new domain only when the content is two subjects or sections cannot '
+                                  'hold it, and the new names pass the smell check; or it records keep with when to '
+                                  'look again. The home page past its line: `sb regroup --home`'}
                    if page_hints['over_line'] else {}),
                 **({'retire_hint': 'empty sections, pillar groups or pillars: `sb regroup --retire --apply` '
                                    'removes them'} if page_hints['retire'] else {}),
+                # the texts `sb guide` writes for the pages: how many are out of date or never written, and which
+                'guide': guide_report,
+                **({'guide_hint': 'texts on the map pages and HOME out of date or not written yet: `sb guide '
+                                  '--apply` writes only those (`sb guide --scan` lists them); until then the pages '
+                                  'show the pillars without them'} if guide_report['stale'] else {}),
+                **({'guide_unresolved_hint': 'texts the reviewer still revised after the repair rounds are kept '
+                                             'off the pages: `sb guide --all --apply` (with --domain or --pillar) '
+                                             'tries them again'} if guide_report['unresolved'] else {}),
+                # the owner's hints for regroup splits, when the vault has the file: the terms found nowhere
+                **({'regroup_hints': hints_report} if hints_report is not None else {}),
+                **({'regroup_hints_hint': 'terms of the regroup hints file that no section name and no card title '
+                                          'holds: they bind no split until a page holds them; check the spelling'}
+                   if hints_report and (hints_report['not_found'] or hints_report['unread']) else {}),
+                **({'regroup_hints_title_hint': 'a term of the regroup hints file names cards by their title on a page '
+                                                'where no section name holds it (`by: title` in regroup_hints.terms): '
+                                                'a split of that page has to keep those cards as the hint says. To '
+                                                'bind only sections, write the term as the section is named'}
+                   if split_hints.by_title(hints_report) else {}),
                 'missing_by_domain': dict(sorted(missing.items())), 'issues': issues,
                 'map_issues': dict(sorted(map_issues.items())),
                 **({'map_issues_hint': 'sb refresh lists each one'} if map_issues else {}),

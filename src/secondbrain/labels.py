@@ -31,7 +31,6 @@ MOC = {
         'back_to_root': '回域入口',
         'covers': '_本 MOC 覆盖：%s ｜ 生成页 %d（含本页）_',
         'domain_sep': '、',
-        'narrative': '## 叙事',
         'pillars': '## 支柱',
         'pillar_line': '- %s（%d 卡）',
         'pages': '　分页：',
@@ -62,6 +61,18 @@ MOC = {
         'previous': '上一页',
         'no_next': '⟶ 下一页（末页）',
         'next': '下一页',
+        'breadcrumb_sep': ' › ',
+        'covers_what': '**讲：**%s',
+        'toc': '## 本页目录（按学习顺序）',
+        'toc_line': '%d. %s（%d 张）',
+        'toc_reps': ' · 代表：%s',
+        'rep': '「%s」',
+        'rep_sep': '',
+        'fold': '> [!note]- 展开 %d 张卡（按学习顺序）',
+        'previous_pillar': '⟵ 上一个支柱：%s',
+        'next_pillar': '⟶ 下一个支柱：%s',
+        'map_toc': '## 本页目录',
+        'map_toc_line': '%d. %s（%d 个支柱，%d 卡）',
     },
     'en': {
         'residual': 'Unclassified',
@@ -75,7 +86,6 @@ MOC = {
         'back_to_root': 'Back to the map',
         'covers': '_This map covers: %s | %d generated pages, this one included_',
         'domain_sep': ', ',
-        'narrative': '## Narrative',
         'pillars': '## Pillars',
         'pillar_line': '- %s (cards: %d)',
         'pages': ' · pages: ',
@@ -106,6 +116,18 @@ MOC = {
         'previous': 'previous',
         'no_next': '⟶ next (last page)',
         'next': 'next',
+        'breadcrumb_sep': ' › ',
+        'covers_what': '**Covers:** %s',
+        'toc': '## On this page (in learning order)',
+        'toc_line': '%d. %s (cards: %d)',
+        'toc_reps': ' · e.g. %s',
+        'rep': '"%s"',
+        'rep_sep': ', ',
+        'fold': '> [!note]- Show %d cards (in learning order)',
+        'previous_pillar': '⟵ previous pillar: %s',
+        'next_pillar': '⟶ next pillar: %s',
+        'map_toc': '## On this page',
+        'map_toc_line': '%d. %s (pillars: %d, cards: %d)',
     },
 }
 
@@ -516,6 +538,122 @@ def pages(lang: str | None = None) -> dict:
     return PAGES[lang or language()]
 
 
+#: The text the pages take from `sb guide` (:mod:`secondbrain.guide`), and the organisation page. A table of its own:
+#: the recorded map pages of :data:`MOC` carry none of it (a map without a guide file renders as before).
+#: The full stops a text may end with, in either language: dropped where it is joined to another text.
+FULL_STOPS = '。.'
+
+GUIDE = {
+    'zh': {
+        'org_alias': '这个库怎样组织',
+        'org_link': '先读一页：[[%s|%s]]（几层各是什么、支柱怎样拆、学习顺序怎样排、找卡从哪走、agent 读页先看哪几行）',
+        'org_link_after': '拿不准从哪走：[[%s|%s]]（几层各是什么、支柱怎样拆、学习顺序怎样排、找卡从哪走、agent 读页先看哪几行）',
+        'row_scope': '· 讲：%s；别于%s',
+        'row_not': '· 别于%s',
+        'row_to': '（%s）',
+        'name_sep': '、',
+        'page_not': '**不讲：**%s',
+        'page_to': '（去 %s）',
+        'scope_sep': '　',
+        'org_heading': '## 组织思路',
+        'org_stale': '_组织思路待更新：运行 `sb guide --apply`。_',
+        'home_scope': ' · %s',
+        'org_page': [
+            '# {title}', '',
+            '_本页由 `sb` 按模板生成，讲引擎怎样组织这些页面；随引擎版本变，不随卡片变。_', '',
+            '## 四层', '',
+            '- **首页**（[[{home}]]）：按大类分组列出各领域，每个领域后面一句范围说明。',
+            '- **领域页**（每个领域一页）：每个支柱一行，写它讲什么、别于哪几个兄弟支柱；支柱多时分组，页首有目录。',
+            '- **支柱页**：一个支柱一页；卡多时页首放目录，各节折叠，节标题下一句总领。',
+            '- **卡**：一张卡讲一个概念。', '',
+            '## 几条线', '',
+            '- 支柱页多于 {fold} 项、至少两节时，各节折叠，页首放目录。',
+            '- 一节多于 {group} 项时再分节；领域页多于 {map_items} 个支柱时分组；首页一组多于 {home_items} 个领域时再分组。',
+            '- 支柱多于 {split} 张、已经分节时，可以按内容拆成兄弟支柱。', '',
+            '## 支柱怎样拆', '',
+            '拆分要讲清两件事：这几节为什么在一起，和兄弟支柱在内容上有什么不同。'
+            '说不出内容上的差别，或几节是同一件事的几段（一段长证明、一个流程的前后步），就不拆，留成分节。不按长度切页。', '',
+            '## 学习顺序', '',
+            '节内的卡按关系排：一张卡依赖、属于、举例或测试另一张时，另一张在前；关系定不了时按深浅（入门的在前），'
+            '再按本节有多少张卡建立在它上面（多的在前）。节的次序照分类文件，关系明显相反时由程序调整。', '',
+            '## 找卡怎样走', '',
+            '首页看范围说明选领域，领域页看每个支柱那一行选支柱，支柱页看目录选节，点开那一节找卡。'
+            '从卡返回时 Obsidian 回到页顶，各节仍收着，点开刚才那一节接着看。', '',
+            '## agent 读页先看哪几行', '',
+            '首页每个领域后面的范围说明；领域页每个支柱那一行的“讲……；别于……”；支柱页的“讲／不讲”、总述与目录。'
+            '折叠不省 agent 读原文的字：直接读 Markdown 时，收起的卡行照样读到。', '',
+            '## 各领域', '',
+        ],
+        'org_map': '- [[{path}|{title}]]',
+        'org_split': '（最近一次拆分：{split}）',
+        'org_split_one': '「{name}」：{apart}',
+        'org_split_sep': '；',
+    },
+    'en': {
+        'org_alias': 'How this vault is organised',
+        'org_link': 'Read first: [[%s|%s]] (what each level is, how pillars split, the learning order, where to start '
+                    'finding a card, what an agent reads first)',
+        'org_link_after': 'Not sure where to go: [[%s|%s]] (what each level is, how pillars split, the learning order, '
+                          'where to start finding a card, what an agent reads first)',
+        'row_scope': ' · covers: %s; not: %s',
+        'row_not': ' · not: %s',
+        'row_to': ' (%s)',
+        'name_sep': ', ',
+        'page_not': '**Not here:** %s',
+        'page_to': ' (see %s)',
+        'scope_sep': ' · ',
+        'org_heading': '## How this map is organised',
+        'org_stale': '_The organisation paragraph is out of date: run `sb guide --apply`._',
+        'home_scope': ' · %s',
+        'org_page': [
+            '# {title}', '',
+            '_Written by `sb` from a template: how the engine organises these pages. It changes with the engine, '
+            'not with the cards._', '',
+            '## Four levels', '',
+            '- **Home** ([[{home}]]): the domains in groups, each with one line on what it covers.',
+            '- **Map page** (one per domain): one line per pillar, what it covers and which sibling pillars it is not; '
+            'many pillars stand in groups, with a table of contents at the top.',
+            '- **Pillar page**: one per pillar; a long one opens with a table of contents and folds its sections, each '
+            'with one line on what it holds.',
+            '- **Card**: one concept per card.', '',
+            '## The lines', '',
+            '- A pillar page of more than {fold} items and at least two sections folds its sections under a table of '
+            'contents.',
+            '- A section of more than {group} items is sectioned again; a map page of more than {map_items} pillars is '
+            'grouped; a home group of more than {home_items} domains is grouped again.',
+            '- A sectioned pillar of more than {split} cards may be split by content into sibling pillars.', '',
+            '## How pillars split', '',
+            'A split says two things: why these sections stand together, and how the content differs from the sibling '
+            'pillars. When no difference of content can be said, or the sections are parts of one thing (a long '
+            'proof, the steps of one process), the pillar stays whole, in sections. Pages are not cut by length.', '',
+            '## Learning order', '',
+            'The cards of a section follow their relations: a card another depends on, is part of, is an example of '
+            'or tests comes first; where no relation decides, the level (first steps first), then how many cards of '
+            'the section build on it (more first). Sections keep the taxonomy order unless the relations clearly say '
+            'otherwise.', '',
+            '## Finding a card', '',
+            'On Home pick the domain by its line; on the map page the pillar by its line; on the pillar page the '
+            'section by the table of contents; open the section. Back from a card, Obsidian shows the top of the page '
+            'with the sections still folded: open the same section again.', '',
+            '## What an agent reads first', '',
+            'The line after each domain on Home; the "covers ...; not ..." of each pillar on its map page; the covers '
+            'and not lines, the summary and the table of contents of a pillar page. Folding saves an agent nothing: '
+            'reading the Markdown, it reads the folded card lines too.', '',
+            '## The domains', '',
+        ],
+        'org_map': '- [[{path}|{title}]]',
+        'org_split': ' (latest split: {split})',
+        'org_split_one': '"{name}": {apart}',
+        'org_split_sep': '; ',
+    },
+}
+
+
+def guide(lang: str | None = None) -> dict:
+    """The text the pages take from `sb guide`, and the organisation page, for ``lang`` (default: configured)."""
+    return GUIDE[lang or language()]
+
+
 #: Default one-sentence overlap notice text (:func:`secondbrain.membership.overlap_notice`).
 OVERLAP = {
     'zh': {
@@ -564,6 +702,67 @@ FORBIDDEN_PILLAR_SUBSTRINGS = ('其他', '其它', '杂项')
 
 #: The name a regroup packet gives the members of a sectioned pillar page in no section (``regroup.UNSECTIONED``).
 UNSECTIONED_IN_PACKET = {'zh': '（未分节）', 'en': '(in no section)'}
+
+#: The first words of the owner's split hints (:mod:`secondbrain.split_hints`), by kind; every language is read in any
+#: vault. The colons after them and the marks between terms, of either language.
+SPLIT_HINT_WORDS = {'together': ('together', '放一起'), 'alone': ('alone', '单拆')}
+SPLIT_HINT_COLONS = ':：'
+SPLIT_HINT_SEPARATORS = ',，、;；'
+
+#: The most characters of a split's reasons (``together``, ``apart`` of each new pillar), and the fewest: a sentence
+#: or two, as a reader reads them on the map page. By the language the answer is written in.
+SPLIT_REASON_CHARS = {'zh': {'together': (8, 120), 'apart': (8, 160)},
+                      'en': {'together': (20, 360), 'apart': (20, 480)}}
+#: Words that speak of a pillar's size, not of its content (a signal, not a judgement: an ``apart`` made of these, the
+#: pillar names and :data:`SPLIT_FILLER_WORDS` alone is sent back once). Longest first within a language.
+SPLIT_SIZE_WORDS = {
+    'zh': ('拆开更方便', '拆开方便', '便于拆分', '方便拆分', '卡片太多', '卡太多', '页面太长', '页太长', '篇幅', '张数',
+           '卡数', '数量', '规模', '体量', '容量', '上限', '太多', '过多', '太长', '过长', '太大', '过大', '超过',
+           '超出', '太满', '较多', '较长', '较大'),
+    'en': ('number of cards', 'card count', 'easier to split', 'easier to read', 'easier to browse', 'too many',
+           'too long', 'too large', 'too big', 'too much', 'capacity', 'length', 'limit', 'large', 'long', 'many',
+           'size', 'big', 'count', 'number'),
+}
+#: Words that carry no content difference of their own in an ``apart`` (connectives, "pillar", "split", "cards").
+SPLIT_FILLER_WORDS = {
+    'zh': ('本支柱', '兄弟支柱', '支柱', '本柱', '兄弟', '因为', '所以', '为了', '由于', '因此', '拆分', '拆开', '拆成',
+           '分开', '分成', '单独', '独立', '卡片', '页面', '内容', '部分', '阅读', '浏览', '查找', '方便', '可以',
+           '需要', '应该', '没有', '一个', '两个', '这些', '那些', '这个', '那个', '所有', '全部', '其中', '以及',
+           '和', '与', '及', '或', '是', '的', '了', '在', '把', '被', '而', '则', '也', '都', '就', '会', '能', '太',
+           '很', '更', '较', '讲', '卡', '张', '页', '两', '个', '这', '那', '其', '它', '之', '中', '里', '后', '前',
+           '不', '只', '各', '另', '本', '为', '让', '使', '从', '对', '于', '要', '有', '多', '少', '大', '长'),
+    'en': ('the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'from', 'with', 'by', 'is', 'are', 'be',
+           'it', 'its', 'this', 'that', 'these', 'those', 'than', 'so', 'as', 'because', 'since', 'which', 'one',
+           'two', 'other', 'each', 'own', 'pillar', 'pillars', 'sibling', 'siblings', 'split', 'separate',
+           'separately', 'apart', 'card', 'cards', 'page', 'pages', 'content', 'part', 'parts', 'covers', 'cover',
+           'here', 'there', 'more', 'less', 'not', 'into', 'would', 'should', 'can', 'could', 'make', 'makes',
+           'keep', 'keeps', 'read', 'reader', 'readers', 'find', 'whole', 'rest', 'about'),
+}
+#: The fewest characters (zh) or words (en) of an ``apart`` left once names, size and filler words are taken out.
+SPLIT_CONTENT_LEFT = {'zh': 4, 'en': 2}
+#: What a reviewer writes in its reason when the new pillars of a split are parts of one subject (a long proof, the
+#: steps of one process): the split falls back to sections of the page and a keep record (`sb regroup`).
+ONE_PIECE_MARKERS = ('内容一体', 'one piece')
+
+
+def apart_without_content(text: str, names, language: str | None = None) -> bool:
+    """True when ``text`` (an ``apart`` of a split) says nothing about content once the pillar ``names``,
+    :data:`SPLIT_SIZE_WORDS` and :data:`SPLIT_FILLER_WORDS` are taken out: what is left is shorter than
+    :data:`SPLIT_CONTENT_LEFT`. Both languages' word lists are applied (an answer may mix them)."""
+    import re
+    rest = ' ' + (text or '').lower() + ' '
+    for name in sorted({n for n in names if n}, key=len, reverse=True):
+        rest = rest.replace(name.lower(), ' ')
+    for word in sorted(SPLIT_SIZE_WORDS['zh'] + SPLIT_FILLER_WORDS['zh'], key=len, reverse=True):
+        rest = rest.replace(word, ' ')
+    english = set(SPLIT_SIZE_WORDS['en']) | set(SPLIT_FILLER_WORDS['en'])
+    for phrase in sorted((w for w in english if ' ' in w), key=len, reverse=True):
+        rest = rest.replace(phrase, ' ')
+    words = [w for w in re.findall(r'[a-z][a-z0-9+#.-]*', rest) if w.strip('.-') not in english]
+    cjk = re.findall(r'[\u3400-\u9fff]', rest)
+    if language == 'en' or (language != 'zh' and not cjk):
+        return len([w for w in words if len(w) > 1]) + len(cjk) // 2 < SPLIT_CONTENT_LEFT['en']
+    return len(cjk) + 2 * len([w for w in words if len(w) > 1]) < SPLIT_CONTENT_LEFT['zh']
 
 
 #: Words :func:`secondbrain.textnorm.near_same` leaves out before it compares two texts: pointers ("this"), question

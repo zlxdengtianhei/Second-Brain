@@ -32,6 +32,7 @@ reviews = "50_Reviews"
 data = "_data"
 articles = "60_Articles"  # where `sb export` writes articles
 entry_docs = []     # top-level notes whose generated blocks `sb docs` refreshes, e.g. ["Guide.md"]
+organisation = "ORGANISATION.md"  # how the vault is organised, written with the maps
 
 [executor]
 default = "api"     # api | host
@@ -86,6 +87,11 @@ diagrams = true              # one extra model call per 10 new cards; Mermaid is
 [taxonomy]
 extra_reviewers = 0
 
+[maps]
+representatives = false      # representative cards per section on outline pillar pages
+organisation_paragraph = false  # the map's organisation paragraph (`sb guide`) on its map page
+organisation_link = "after"  # after | top: the organisation page linked after the list, or under the title
+
 [git]
 commit = false
 
@@ -93,6 +99,7 @@ commit = false
 mode = "sequential"          # sequential | parallel
 # [export.writer] and [export.reviewer]: the models that write and review articles (docs/export.md)
 # [explain.writer] and [explain.reviewer]: the models that write and review drill-down explanations (docs/explain.md)
+# [guide.writer] and [guide.reviewer]: the models that write and review the texts on the map pages and HOME (sb guide)
 ```
 
 ## Keys
@@ -119,6 +126,7 @@ Folder names are relative to the vault. Folders must not overlap.
 | `data` | `_data` | registries, the catalog, review logs |
 | `articles` | `60_Articles` | the articles that `sb export` writes: a generated view, not knowledge ([export.md](export.md)) |
 | `home` | `HOME.md` | the generated entry page |
+| `organisation` | `ORGANISATION.md` | the page that says how the vault is organised (the levels, the lines, how pillars split, the learning order, where to start finding a card, what an agent reads first), written from a template with the map pages; HOME and every map page link it in their first lines. A Chinese vault may name it `这个库怎样组织.md` |
 | `entry_docs` | none | hand-written top-level notes whose generated blocks `sb docs` refreshes, for example `["Guide.md"]`. The last line of the block says that `sb` writes only the block, and that commands named elsewhere in the note are not `sb` commands |
 | `extra_dirs` | none | more top-level folders counted in the folder table on the entry page (and in the optional `kb-dirs` block) |
 
@@ -200,6 +208,8 @@ Maps a substring of a model name to a family, for the independent-review check. 
 | `[export.reviewer]` | none | The model that reviews articles, with the same keys. Unset: `[executor.reviewer]`. In API mode it must be of another model family than the writer. |
 | `[explain.writer]` | none | The model that writes drill-down explanations (`sb explain`, [explain.md](explain.md)), with the keys of an endpoint. Unset: `[export.writer]`, then `[executor.producer]`. |
 | `[explain.reviewer]` | none | The model that reviews them. Unset: `[export.reviewer]`, then `[executor.reviewer]`. In API mode it must be of another model family than the writer. |
+| `[guide.writer]` | none | The model that writes the texts on the map pages and HOME (`sb guide`, [explain.md](explain.md#texts-on-the-pages-sb-guide)). Unset: `[explain.writer]`, then `[export.writer]`, then `[executor.producer]`. |
+| `[guide.reviewer]` | none | The model that reviews them. Unset like the writer, from the reviewer of the same pair. In API mode it must be of another model family than the writer. |
 
 Details: [export.md](export.md).
 
@@ -215,6 +225,14 @@ The smell check runs on the reviewer `sb regroup` uses: `[explain.reviewer]`, el
 model the endpoint reports). A host executor cannot run it: under `--executor host` `sb regroup` sections pages and
 records keeps, and a split or a new domain needs `--executor api` with such a reviewer set
 ([explain.md](explain.md#when-a-page-grows)).
+
+### `[maps]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `representatives` | false | On an outline pillar page (a sectioned page of more than 25 items, [explain.md](explain.md#when-a-page-grows)), name two or three representative cards per section, the most pointed-at, after its line in the table of contents and on its folded block. Off by default: in the sample that added them, they were measured together with two other changes, agent retrieval lost 13.9 points (95% interval −25.0 to −2.8) and the share of the three could not be told apart; the representatives did not lower wrong clicks into a section. The default follows the reading that measures them alone. |
+| `organisation_link` | `"after"` | Where HOME and each map page link the organisation page: `after`, after the list of domains (HOME) or of pillars (a map page), as "Not sure where to go: …", or `top`, one line under the title, as "Read first: …". `after` from the measurement of both on one vault: in the 60-question tree test, with the link at the top about half of the walks clicked it first and came back, and the walkers read more tokens and returned more often; with it after the list they completed as many tasks or more. An earlier round that left the line without a link found cards worse, so the link stays in both places. |
+| `organisation_paragraph` | false | Put the map's organisation paragraph, written by `sb guide`, on its map page under its own heading (an out-of-date one shows a line that says so). Off by default: measured apart from the other changes of the same sample, the paragraph with the new scope lines saved no tokens against the map page that only drops the old narrative, and the difference in completion could not be told. `sb guide` writes and keeps the paragraph either way. |
 
 ### `[taxonomy]` and `[git]`
 

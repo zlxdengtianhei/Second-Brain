@@ -5,7 +5,13 @@ The Chinese map pages must stay byte-identical to the recorded ones:
 ``tests/moc_fixture.snapshot()`` with the package at a87a7a8, before the page
 text moved into :mod:`secondbrain.labels`; it was recorded again when pillar
 pages stopped being cut by position (sections, pillar groups and the safety
-line, branch sb-ia-depth-20261212). The fixture is small, so these tests lower
+line, branch sb-ia-depth-20261212), and again when sectioned pillar pages past 25 items became outlines with a
+table of contents and folded sections, and grouped map pages got a table of contents (branch sb-form-v2-a; the
+fixture gained a long sectioned pillar for it, and the pages it had before changed only on map A's root page;
+recorded with ``[maps] representatives`` off, the default); and again when the map root pages stopped showing the
+taxonomy's narrative and gained a line linking the organisation page, which the build now writes too (branch
+sb-form-v2-c; nothing else changed); and again when that line moved after the pillars by default (``[maps]
+organisation_link = "after"``, branch sb-form-v2-d; only that line changed, on the two map root pages). The fixture is small, so these tests lower
 the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations
@@ -30,8 +36,9 @@ CJK = re.compile(r'[　-〿一-鿿＀-￯]')
 DAY = date(2026, 10, 13)
 
 
-def use(language):
-    config.activate(replace(config.Settings(), card_language=language))
+def use(language, representatives=False):
+    config.activate(replace(config.Settings(), card_language=language,
+                            maps=config.MapsConfig(representatives=representatives)))
 
 
 @pytest.fixture(autouse=True)
@@ -78,7 +85,7 @@ def test_zh_map_pages_are_byte_identical_to_the_recorded_pages():
 
 @pytest.mark.parametrize('language', ['zh', 'en'])
 def test_the_fixture_reaches_every_map_label(language):
-    use(language)
+    use(language, representatives=True)  # the representatives' labels show only with them on
     words = moc_fixture.ZH if language == 'zh' else moc_fixture.EN
     text = '\n'.join(built_pages(words).values())
     for key, value in labels.moc(language).items():
@@ -118,7 +125,9 @@ def home_and_docs(tmp_path, language, lay=None):
     for name in (lay.entry_docs if lay else ()):
         (root / name).write_text('<!-- GENERATED:BEGIN kb-stats -->old<!-- GENERATED:END kb-stats -->\n',
                                  encoding='utf-8')
-    projection = projections.entry_projection(read_snapshot(root), DAY)
+    # the organisation page is written with the map pages (`sb docs --refresh` writes both), so HOME links it
+    projection = projections.entry_projection(read_snapshot(root), DAY,
+                                              final_paths=[(lay or VaultLayout()).organisation])
     return {k: v.decode('utf-8') for k, v in projection.files.items()}
 
 
@@ -161,7 +170,9 @@ def test_entry_docs_are_empty_by_default(tmp_path):
     assert VaultLayout().entry_docs == ()
     files = home_and_docs(tmp_path, 'en')
     assert set(files) == {'HOME.md'}
-    assert '[[' not in files['HOME.md'].split('## Maps')[0]  # no doc links (and no review page yet)
+    head, maps = files['HOME.md'].split('## Maps')
+    # no doc links (and no review page yet) above the maps; the organisation page is linked after them (the default)
+    assert head.count('[[') == 0 and '\nNot sure where to go: [[ORGANISATION|How this vault is organised]]' in maps
 
 
 @pytest.mark.parametrize('language, name, title', [

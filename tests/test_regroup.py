@@ -106,6 +106,19 @@ def small_lines(monkeypatch):
     monkeypatch.setattr(pagelines, 'HEADINGS', 2)
     monkeypatch.setattr(pagelines, 'GROUP_ITEMS', 3)
     monkeypatch.setattr(pagelines, 'GROUP_FILL', 1.0)
+    monkeypatch.setattr(pagelines, 'PILLAR_MIN', 1)  # a new pillar of a ten-card vault holds a few cards
+    monkeypatch.setattr(pagelines, 'SPLIT_COHESION_RATIO', 0.0)  # the cohesion check has its own tests
+
+
+def reasoned(plan):
+    """``plan`` (a split) with the reasons a split gives for each new pillar: why its cards belong together
+    (``together``) and how it differs from a sibling it names (``apart``)."""
+    pillars = plan['pillars']
+    for p in pillars:
+        sib = next(q for q in pillars if q is not p)
+        p.setdefault('together', f'这几张卡都回答同一个问题：{p["why"]}')
+        p.setdefault('apart', f'{sib["name"]} 讲的是{sib["why"].rstrip("。")}；本柱讲{p["why"]}')
+    return plan
 
 
 def sorter(groups):
@@ -117,14 +130,14 @@ def sorter(groups):
 
 
 def split_plan(ids):
-    return {
+    return reasoned({
         'decision': 'split_pillars',
         'argument': '前半部分是向量近似索引，后半部分是稀疏检索与混合排重，各自独立成支柱。',
         'pillars': [
             {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:5]},
             {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[5:]},
         ],
-    }
+    })
 
 
 def test_scan_lists_pages_past_their_lines_worst_first(tmp_path, monkeypatch):
@@ -142,9 +155,9 @@ def test_validate_rejects_catchall_missing_pointers_skipped_steps_and_pages_stil
     all_ids = [m['id'] for m in pkt['members']]
     assert len(all_ids) == 8 and not pkt['page']['sections_can_fit']
 
-    bad_other = {**split_plan(all_ids), 'pillars': [
+    bad_other = reasoned({**split_plan(all_ids), 'pillars': [
         {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': all_ids[:4]},
-        {'name': '其他概念', 'why': '其余内容。', 'card_ids': all_ids[4:]}]}
+        {'name': '其他概念', 'why': '其余内容。', 'card_ids': all_ids[4:]}]})
     with pytest.raises(AnswerError, match='catch-all'):
         regroup.validate(pkt, bad_other)
     home_only = [m['id'] for m in pkt['members'] if m['via'] == 'home']
@@ -154,21 +167,21 @@ def test_validate_rejects_catchall_missing_pointers_skipped_steps_and_pages_stil
         regroup.validate(pkt, {'decision': 'keep', 'argument': '概念紧密耦合，暂不拆分。'})
     # a split whose new pillar holds more than sections can hold is refused (7 > 2 x 3); one past a line is not
     with pytest.raises(AnswerError, match='more than sections can hold'):
-        regroup.validate(pkt, {**split_plan(all_ids), 'pillars': [
+        regroup.validate(pkt, reasoned({**split_plan(all_ids), 'pillars': [
             {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': home_only + all_ids[:1]},
-            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': all_ids[1:2]}]})
-    regroup.validate(pkt, {**split_plan(all_ids), 'pillars': [
+            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': all_ids[1:2]}]}))
+    regroup.validate(pkt, reasoned({**split_plan(all_ids), 'pillars': [
         {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': home_only[:5]},
-        {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': home_only[5:] + all_ids[:2]}]})
+        {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': home_only[5:] + all_ids[:2]}]}))
 
     small = _build_regroup_vault(tmp_path / 'small', monkeypatch, home_cards=5, ptr_cards=0)
     pkt = regroup.packet_of(read_snapshot(small), 'rag', '大支柱')
     ids = [m['id'] for m in pkt['members']]
     assert pkt['page']['sections_can_fit'] and pkt['page']['over_line']
     with pytest.raises(AnswerError, match='sections can hold this page'):
-        regroup.validate(pkt, {**split_plan(ids), 'pillars': [
+        regroup.validate(pkt, reasoned({**split_plan(ids), 'pillars': [
             {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
-            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[3:]}]})
+            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[3:]}]}))
     with pytest.raises(AnswerError, match='sectioned page would still be past its lines'):
         regroup.validate(pkt, {'decision': 'section', 'argument': '按检索方法分成小节。', 'sections': [
             {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:4]}]})
@@ -203,9 +216,9 @@ def test_regroup_closed_loop_split_passes_the_smell_check_and_moves_pointers(tmp
     snap0 = read_snapshot(root)
     digests0 = {cid: cardfmt.content_digest(c.raw) for cid, c in snap0.cards.items()}
     ids = [m['id'] for m in regroup.packet_of(snap0, 'rag', '大支柱')['members']]
-    plan = {**split_plan(ids), 'pillars': [
+    plan = reasoned({**split_plan(ids), 'pillars': [
         {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:3]},
-        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]}
+        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]})
     truth = {cid: p['name'] for p in plan['pillars'] for cid in p['card_ids']}
 
     def producer(task):
@@ -235,9 +248,9 @@ def test_regroup_closed_loop_split_passes_the_smell_check_and_moves_pointers(tmp
 def test_names_that_fail_the_smell_check_become_sections_or_keep(tmp_path, monkeypatch):
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=5, ptr_cards=2)
     ids = [m['id'] for m in regroup.packet_of(read_snapshot(root), 'rag', '大支柱')['members']]
-    plan = {**split_plan(ids), 'pillars': [
+    plan = reasoned({**split_plan(ids), 'pillars': [
         {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:3]},
-        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]}
+        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]})
     swapped = {cid: ('稀疏与混合检索' if cid in ids[:3] else '向量近似索引') for cid in ids}
     res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(swapped), apply_changes=True)
     # 7 members cannot fit as sections of 3 and 4: keep, with the smell check recorded
@@ -255,9 +268,9 @@ def test_a_failed_smell_check_keeps_the_groups_as_sections_when_they_fit(tmp_pat
     monkeypatch.setattr(pagelines, 'GROUP_ITEMS', 3)
     pkt = regroup.packet_of(read_snapshot(root), 'rag', '大支柱')
     ids = [m['id'] for m in pkt['members']]
-    plan = {**split_plan(ids), 'pillars': [
+    plan = reasoned({**split_plan(ids), 'pillars': [
         {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:3]},
-        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]}
+        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]})
     smell = {'score': 0.5, 'threshold': 0.8, 'passed': False, 'sampled': 6, 'correct': 3, 'model': 'glm-4'}
     out = regroup.fallback(pkt, plan, smell)
     assert out['decision'] == 'section' and [s['name'] for s in out['sections']] == ['向量近似索引', '稀疏与混合检索']
@@ -312,7 +325,7 @@ def test_regroup_new_domain_decision_creates_domain_in_the_source_track(tmp_path
 
 def test_a_map_page_is_grouped_and_empty_entries_retire(tmp_path, monkeypatch):
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=3, ptr_cards=0)
-    monkeypatch.setattr(pagelines, 'UNGROUPED_ITEMS', 1)  # two pillars on the map page: past the line
+    monkeypatch.setattr(pagelines, 'MAP_UNGROUPED_ITEMS', 1)  # two pillars on the map page: past the line
     pkt = regroup.packet_of(read_snapshot(root), 'rag', None)
     assert pkt['page']['kind'] == 'map' and pkt['page']['over_line']
     with pytest.raises(AnswerError, match='decision must be one of'):
@@ -361,9 +374,9 @@ def test_a_section_answer_s_copying_slips_are_settled_and_listed(tmp_path, monke
     assert any('kc_made_up' in f for f in out['program_fixes'])
     # a split moves card files: the same slip is refused there
     with pytest.raises(AnswerError, match='more than once'):
-        regroup.validate(pkt, {**split_plan(ids), 'pillars': [
+        regroup.validate(pkt, reasoned({**split_plan(ids), 'pillars': [
             {'name': '向量索引', 'why': '向量检索方法。', 'card_ids': ids[:3]},
-            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[2:]}]})
+            {'name': '稀疏检索', 'why': '词法检索方法。', 'card_ids': ids[2:]}]}))
 
 
 def test_the_smell_check_samples_ten_cards_per_name_by_default():
@@ -439,9 +452,9 @@ def test_a_section_with_no_cards_is_dropped(tmp_path, monkeypatch):
 def _split_loop(tmp_path, monkeypatch, producer_model, smell_executor):
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=5, ptr_cards=2)
     ids = [m['id'] for m in regroup.packet_of(read_snapshot(root), 'rag', '大支柱')['members']]
-    plan = {**split_plan(ids), 'pillars': [
+    plan = reasoned({**split_plan(ids), 'pillars': [
         {'name': '向量近似索引', 'why': '如何构建高效的向量近似索引。', 'card_ids': ids[:3]},
-        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]}
+        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'card_ids': ids[3:]}]})
     def accept(task):
         return {'items': [{'id': 'regroup', 'decision': 'accept', 'reason': '分组语义清晰，覆盖全部成员。'}]}
     run = lambda: regroup.run(root, domain='rag', pillar='大支柱',  # noqa: E731
@@ -493,25 +506,49 @@ def test_a_page_past_the_safety_line_cannot_be_sectioned(monkeypatch):
 def test_a_split_by_whole_sections_carries_each_section_into_its_new_pillar(tmp_path, monkeypatch):
     """Judge, item 7: no test covered `from_sections` in a split or the sections following their cards (`_carried`).
     A split named by whole sections moves those cards, and each section goes with them; a card named by id takes
-    only itself, leaving its section's other cards where the section went."""
+    only itself, leaving its section's other cards where the section went. The sentence that leads a section goes
+    with it (it was dropped)."""
     import yaml
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
     path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
     tax = yaml.safe_load(path.read_text(encoding='utf-8'))
     ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
     big = next(p for p in tax['pillars'] if p['name'] == '大支柱')
-    big['sections'] = [{'name': '向量节', 'cards': ids[:3]}, {'name': '稀疏节', 'cards': ids[3:]}]
+    big['sections'] = [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]},
+                       {'name': '稀疏节', 'cards': ids[3:]}]
     path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
-    plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个可分开学的问题。',
+    plan = reasoned({'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个可分开学的问题。',
             'pillars': [{'name': '向量近似索引', 'why': '如何构建向量近似索引。', 'from_sections': ['向量节']},
-                        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'from_sections': ['稀疏节']}]}
+                        {'name': '稀疏与混合检索', 'why': '如何结合词法与多路检索。', 'from_sections': ['稀疏节']}]})
     truth = {cid: ('向量近似索引' if cid in ids[:3] else '稀疏与混合检索') for cid in ids}
     res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(truth), apply_changes=True)
     assert res['decision'] == 'split_pillars'
     after = {p['name']: p for p in read_snapshot(root).taxonomies['RAG 图谱']['pillars']}
-    assert after['向量近似索引']['sections'] == [{'name': '向量节', 'cards': ids[:3]}]
+    assert after['向量近似索引']['sections'] == [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]}]
     assert after['稀疏与混合检索']['sections'] == [{'name': '稀疏节', 'cards': ids[3:]}]
     assert sorted(c.id for c in read_snapshot(root).cards.values() if c.fm.get('pillar') == '向量近似索引') == ids[:3]
+
+
+def test_a_new_domain_keeps_the_why_of_the_sections_it_takes(tmp_path, monkeypatch):
+    """A section that moves whole into a new domain's pillar keeps the sentence that leads it."""
+    import yaml
+    root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=7, ptr_cards=0)
+    path = root / '20_MOCs/_pillars/RAG 图谱.yaml'
+    tax = yaml.safe_load(path.read_text(encoding='utf-8'))
+    ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
+    big = next(p for p in tax['pillars'] if p['name'] == '大支柱')
+    big['sections'] = [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]},
+                       {'name': '稀疏节', 'cards': ids[3:]}]
+    path.write_text(yaml.safe_dump(tax, allow_unicode=True, sort_keys=False), encoding='utf-8')
+    plan = {'decision': 'new_domain', 'argument': '向量索引是一门独立的学问，拆成一个领域。',
+            'new_domain': {'slug': 'vector-index', 'moc': '向量索引图谱', 'question': '向量索引怎样权衡召回与延迟？',
+                           'pillars': [{'name': '近似索引结构', 'why': '向量近似检索的核心结构。',
+                                        'from_sections': ['向量节']}]}}
+    truth = {cid: ('近似索引结构' if cid in ids[:3] else '大支柱') for cid in ids}
+    res = regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=sorter(truth), apply_changes=True)
+    assert res['status'] == 'applied' and res['decision'] == 'new_domain'
+    [pillar] = read_snapshot(root).taxonomies['向量索引图谱']['pillars']
+    assert pillar['sections'] == [{'name': '向量节', 'why': '近似最近邻怎样建索引。', 'cards': ids[:3]}]
 
 
 def test_retire_with_only_a_map_s_last_pillar_empty_writes_nothing(tmp_path, monkeypatch):
@@ -550,8 +587,10 @@ def test_a_sectioned_page_past_the_safety_line_is_past_a_line_and_beyond_section
     groups = tuple(pagelines.Group(f's{n}', tuple(ids[n * 27:(n + 1) * 27]), 'section') for n in range(15))
     page = pagelines.PageSpec('pillar', 'm', 'p', (), None, groups)
     assert page.items == 404 and page.headings == 15
-    assert [x['line'] for x in pagelines.over_line(page)] == ['safety_items']
-    assert pagelines.beyond_sections(page)
+    # past the safety line, and (a sectioned page of more than 150 cards) open to a split by content
+    assert [x['line'] for x in pagelines.over_line(page)] == ['safety_items', 'pillar_cards']
+    assert [x['line'] for x in pagelines.over_line(page, split=False)] == ['safety_items']
+    assert pagelines.beyond_sections(page) and pagelines.split_allowed(page)
 
 
 def test_the_cards_in_no_section_are_a_section_a_split_takes_whole_and_one_it_cannot_forget(tmp_path, monkeypatch):
@@ -571,9 +610,9 @@ def test_the_cards_in_no_section_are_a_section_a_split_takes_whole_and_one_it_ca
     assert [(s['name'], s['kind'], s['size']) for s in pkt['sections']] == [
         ('向量节', 'section', 3), ('稀疏节', 'section', 2), (loose, 'unsectioned', 2)]
     assert sorted(m['id'] for m in pkt['members'] if m.get('section') == loose) == ids[5:]
-    plan = {'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个问题。',
+    plan = reasoned({'decision': 'split_pillars', 'argument': '两节各成一柱：向量近似索引与稀疏检索是两个问题。',
             'pillars': [{'name': '向量近似索引', 'why': '向量近似索引。', 'from_sections': ['向量节']},
-                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'from_sections': ['稀疏节']}]}
+                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'from_sections': ['稀疏节']}]})
     with pytest.raises(AnswerError, match=r"missing 2: .*2 in section '%s' \(the cards in no section" % re.escape(loose)):
         regroup.validate(pkt, plan)
     plan['pillars'][1]['from_sections'].append(loose)
@@ -604,9 +643,9 @@ def test_a_split_plan_given_under_a_host_executor_is_refused_with_the_same_words
     from secondbrain.executors.host import HostExecutor
     root = _build_regroup_vault(tmp_path, monkeypatch, home_cards=8, ptr_cards=0)
     ids = sorted(c.id for c in read_snapshot(root).cards.values() if c.domain == 'rag')
-    plan = {'decision': 'split_pillars', 'argument': '向量与稀疏两类检索分成两柱。',
+    plan = reasoned({'decision': 'split_pillars', 'argument': '向量与稀疏两类检索分成两柱。',
             'pillars': [{'name': '向量近似索引', 'why': '向量近似索引。', 'card_ids': ids[:4]},
-                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'card_ids': ids[4:]}]}
+                        {'name': '稀疏与混合检索', 'why': '词法与多路检索。', 'card_ids': ids[4:]}]})
     with pytest.raises(ValueError, match=re.escape('[executor.reviewer]')):
         regroup.run(root, domain='rag', pillar='大支柱', plan_spec=plan, smell=HostExecutor(command='sb'),
                     apply_changes=True)

@@ -402,11 +402,18 @@ def test_all_eight_legacy_compatibilities_are_retired_in_src():
         (r'first-come-first-served|先有它的领域|had the concept first', 'legacy #8 first-come-first-served wording'),
     ]
 
+    # `apart` is also the field of a split in `sb regroup` (how a new pillar differs from its siblings) and its
+    # length limits in labels, which `sb guide` copies from the placement log and the organisation page shows: another
+    # thing than the retired cross-domain branch, so those four files are not read for that one pattern; every other
+    # file still is.
+    elsewhere = {r"['\"]apart['\"]": {'regroup.py', 'labels.py', 'guide.py', 'projections.py'}}
     hits: list[str] = []
     for path in py_files:
         text = path.read_text(encoding='utf-8')
         rel = path.relative_to(src_root).as_posix()
         for pat, label in forbidden_py:
+            if rel in elsewhere.get(pat, ()):
+                continue
             if re.search(pat, text):
                 hits.append(f'{rel}: matched {label} ({pat})')
 

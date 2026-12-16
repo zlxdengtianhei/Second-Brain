@@ -17,6 +17,8 @@ ZH = {
     "card": "示例卡%d", "pipe_card": "甲|乙 对照",
     "flat": [("示例支柱：分节", 3, "按分节列卡。"), ("示例支柱：平铺", 4, "直接列卡。")],
     "section": ("示例分节：入门", "先看这几张。"), "group": ("示例组：核心", "最先学的支柱。"),
+    "outline": ("示例支柱：大纲", 5, "一个按节折叠的长支柱。",
+                [("示例节：进阶", "建立在基础之上。"), ("示例节：基础", "最先学的几张。"), ("示例节：练习", "检验前两节。")]),
 }
 EN = {
     "map_a": "Example Map A", "map_b": "Example Map B", "track": "Example track",
@@ -27,6 +29,8 @@ EN = {
     "card": "Example card %d", "pipe_card": "A|B compared",
     "flat": [("Sectioned", 3, "Cards by section."), ("Flat", 4, "Cards listed directly.")],
     "section": ("First steps", "Read these first."), "group": ("Core", "The pillars learned first."),
+    "outline": ("Outline", 5, "A long pillar, folded by section.",
+                [("Advanced", "Builds on the basics."), ("Basics", "Learned first."), ("Practice", "Tests the two before.")]),
 }
 
 
@@ -54,6 +58,11 @@ def snapshot(words=ZH):
     and a card in no section, a three-level pillar without sections, cards with missing
     and invalid classification, a title with ``|``, relations inside A and across to B,
     and bridges with and without a map name.
+
+    Map A also has a sectioned pillar of more than 25 cards in the group (its page folds:
+    table of contents, representatives, previous and next pillar), whose taxonomy lists
+    the sections against their relations (the page puts the basics first), with a card
+    in no section; it is cut in two parts at the lowered safety line.
     """
     (p1, _, _, (t1, t2)), (p2, _, _, (t3, t4, _)) = words["pillars"]
     cards = []
@@ -86,6 +95,17 @@ def snapshot(words=ZH):
         add("da", p3, p3)
     for _ in range(2):                          # a pillar with no sections (pointers land here too)
         add("da", p4, p4)
+    p5, _, _, ((s_adv, _), (s_basic, _), (s_practice, _)) = words["outline"]
+    basics = ["c%03d" % i for i in range(n + 1, n + 11)]
+    for i in range(10):                          # the basics: the third card is a part of the fifth
+        add("da", p5, p5, rels=[{"type": "part_of", "target": basics[4]}] if i == 2 else None)
+    advanced = ["c%03d" % i for i in range(n + 1, n + 11)]
+    for i in range(10):                          # three advanced cards build on basics (the first most of all)
+        add("da", p5, p5, rels=[{"type": "depends_on", "target": basics[0 if i < 2 else i]}] if i < 3 else None)
+    practice = ["c%03d" % i for i in range(n + 1, n + 7)]
+    for i in range(6):                           # two exercises build on advanced cards
+        add("da", p5, p5, rels=[{"type": "depends_on", "target": advanced[i]}] if i < 2 else None)
+    add("da", p5, p5)                            # in no section
     taxonomy = {
         "title": words["map_a"], "narrative": words["narrative"],
         "groups": [{"name": words["group"][0], "why": words["group"][1], "order": 1}],
@@ -97,6 +117,12 @@ def snapshot(words=ZH):
                     {"why": words["bridge_why"]}],
     }
     taxonomy["pillars"][0]["group"] = words["group"][0]
+    taxonomy["pillars"].append({"name": p5, "order": words["outline"][1], "why": words["outline"][2],
+                                "topics": [p5], "group": words["group"][0],
+                                "sections": [{"name": s_adv, "why": words["outline"][3][0][1], "cards": advanced},
+                                             {"name": s_basic, "why": words["outline"][3][1][1], "cards": basics},
+                                             {"name": s_practice, "why": words["outline"][3][2][1],
+                                              "cards": practice}]})
     taxonomy["pillars"][2]["sections"] = [{"name": words["section"][0], "why": words["section"][1],
                                            "cards": ["c%03d" % first, "c%03d" % (first + 1)]}]
     domains = {"da": {"moc": words["map_a"], "question": "?"},

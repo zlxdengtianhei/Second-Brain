@@ -5,15 +5,13 @@ BC-list-note-field: down
 
 _This map covers: statistics | 4 generated pages, this one included_
 
-## Narrative
-
-Data mix signal with chance and bias. Probability tells us how to update beliefs, sampling decides what the data can say, and inference states how sure we can be.
-
 ## Pillars
 
 - [[20_MOCs/Reasoning with Data/01Probability--01.md|01·Probability]] (cards: 7)
 - [[20_MOCs/Reasoning with Data/02Datacollection--01.md|02·Data collection]] (cards: 0)
 - [[20_MOCs/Reasoning with Data/03Inference--01.md|03·Inference]] (cards: 5)
+
+Not sure where to go: [[ORGANISATION|How this vault is organised]] (what each level is, how pillars split, the learning order, where to start finding a card, what an agent reads first)
 
 ## How the pillars connect
 

@@ -166,12 +166,29 @@ def parser():
     explain.add_argument('--job', help='Continue this explain job (after host sub-agents submitted)')
     explain.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
     explain.add_argument('--prepare-only', action='store_true', help='Freeze the tree; no model call')
+    guide_p = sub.add_parser('guide', help='The texts on the map pages and HOME that a model writes (what each '
+                             'pillar leaves to its siblings, its summary, its cards\' levels, each map\'s '
+                             'organisation paragraph, a line per map on HOME): one writer, a reviewer of another '
+                             'family; only the texts out of date are written; preview unless --apply')
+    guide_p.add_argument('--domain', help="Only this domain's map (its pillars, its paragraph, its HOME line)")
+    guide_p.add_argument('--pillar', help='Only this pillar (with --domain when the name is in several)')
+    guide_p.add_argument('--home', action='store_true', help='Only the HOME lines')
+    guide_p.add_argument('--all', action='store_true', dest='all_items',
+                         help='Write every text again, current or not')
+    guide_p.add_argument('--scan', action='store_true', help='List the texts out of date; no model call')
+    guide_p.add_argument('--job', help='Continue this guide job (after a host sub-agent submitted)')
+    guide_p.add_argument('--executor', choices=['api', 'host'], help='Override [executor].default')
+    guide_p.add_argument('--prepare-only', action='store_true', help='Freeze the first job; no model call')
+    guide_p.add_argument('--apply', action='store_true', help='Run the writer and the reviewer and write the texts')
     regroup = sub.add_parser('regroup', help='Closed-loop regrouping of a map page past its lines: section it, or '
-                             'split the pillar / carve a new domain when sections cannot hold it (after the name '
-                             'smell check), or keep; batch-plan with a model or --plan, apply atomically via placement')
+                             'split the pillar by content (past the pillar-cards line, with reasons) / carve a new '
+                             'domain when sections cannot hold it (after the name smell check), or keep; group the '
+                             'home page with --home; batch-plan with a model or --plan, apply atomically via placement')
     regroup.add_argument('--pillar', help='The pillar whose page to regroup (omit to pick the worst page past a line)')
     regroup.add_argument('--domain', help='Its domain (when the pillar name is in several, or to filter --scan)')
     regroup.add_argument('--map', action='store_true', help="Regroup the domain's map root page (its pillars)")
+    regroup.add_argument('--home', action='store_true',
+                         help='Regroup the home page: group the domains into tracks (with --scan: is it past its line)')
     regroup.add_argument('--scan', action='store_true', help='List the map pages past a line, worst first')
     regroup.add_argument('--retire', action='store_true',
                          help='Remove empty sections, pillar groups and pillars (no model); preview unless --apply')
@@ -296,14 +313,50 @@ def _explain(args, root: Path) -> dict:
     return run_job(root, job_id, producer=producer, reviewer=review)
 
 
+def _guide_executors(args, root: Path):
+    """(writer, reviewer) of `sb guide`: [guide.*], else [explain.*], else [export.*], else [executor.*]."""
+    from . import guide
+    from .executors.factory import build
+    return build(guide.settings_pair(config.current()), getattr(args, 'executor', None), vault=str(root))
+
+
+def _guide(args, root: Path) -> dict:
+    """`sb guide`: see :mod:`secondbrain.guide`."""
+    from . import guide
+    from .runner import run_job
+    from .vault import read_snapshot
+    if args.scan:
+        return {'status': 'scanned', **guide.report(read_snapshot(root))}
+    if args.job:
+        producer, review = _guide_executors(args, root)
+        return run_job(root, args.job, producer=producer, reviewer=review)
+    if args.prepare_only:
+        rows = guide.targets(read_snapshot(root), domain=args.domain, pillar=args.pillar, home=args.home,
+                             force=args.all_items)
+        if not rows:
+            return {'status': 'current', 'jobs': 0}
+        state = guide.prepare(root, rows[0])
+        return {**state, 'input': jobs.read_input(root, state['job_id']), 'jobs': len(rows)}
+    producer = review = None
+    if args.apply:
+        producer, review = _guide_executors(args, root)
+    return guide.run(root, producer=producer, reviewer=review, domain=args.domain, pillar=args.pillar,
+                     home=args.home, force=args.all_items, apply_changes=args.apply)
+
+
 def _regroup(args, root: Path) -> dict:
     """`sb regroup`: closed-loop regrouping of a map page via :mod:`secondbrain.regroup` & `placement`."""
     from . import regroup
     from .executors.factory import build
     from .vault import read_snapshot
     if args.scan:
-        rows = regroup.scan(read_snapshot(root), domain=args.domain)
-        return {'status': 'scanned', 'over_line': rows, 'count': len(rows)}
+        from . import guide
+        snapshot = read_snapshot(root)
+        rows = (regroup.scan_home(snapshot) if args.home else regroup.scan(snapshot, domain=args.domain))
+        from . import split_hints
+        hints = split_hints.report(snapshot)
+        return {'status': 'scanned', 'over_line': rows, 'count': len(rows),
+                'guide_stale': guide.report(snapshot)['stale'], **({'hints': hints} if hints is not None else {})}
     if args.retire:
         return regroup.retire(root, domain=args.domain, apply_changes=args.apply)
     settings = config.current()
@@ -319,11 +372,11 @@ def _regroup(args, root: Path) -> dict:
         smell = None
         if plan_spec.get('decision') in regroup.SMELL_DECISIONS:
             smell = models()[1]  # the name smell check: the reviewer, another family than the writer
-        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, plan_spec=plan_spec,
-                           smell=smell, apply_changes=args.apply)
+        return regroup.run(root, domain=args.domain, pillar=args.pillar, map_page=args.map, home=args.home,
+                           plan_spec=plan_spec, smell=smell, apply_changes=args.apply)
     if args.prepare_only:
         job_id = args.job or regroup.prepare(root, domain=args.domain, pillar=args.pillar,
-                                             map_page=args.map)['job_id']
+                                             map_page=args.map, home=args.home)['job_id']
         return {**jobs.load(root, job_id), 'evidence': jobs.read_input(root, job_id)}
     if args.job and jobs.load(root, args.job).get('candidate'):
         smell = None
@@ -332,10 +385,13 @@ def _regroup(args, root: Path) -> dict:
         return regroup.apply(root, args.job, dry_run=not args.apply, require_review=not args.no_review,
                              smell_executor=smell)
     producer, review = models()
+    guide_writer, guide_reviewer = (_guide_executors(args, root) if args.apply and not args.no_review
+                                    else (None, None))
     return regroup.run(
-        root, domain=args.domain, pillar=args.pillar, map_page=args.map, producer=producer,
+        root, domain=args.domain, pillar=args.pillar, map_page=args.map, home=args.home, producer=producer,
         reviewer=None if args.no_review else review, smell=review,
         apply_changes=args.apply, require_review=not args.no_review,
+        guide_writer=guide_writer, guide_reviewer=guide_reviewer,
     )
 
 
@@ -682,6 +738,8 @@ def main(argv=None):
             result = _explain(args, root)
         elif cmd == 'regroup':
             result = _regroup(args, root)
+        elif cmd == 'guide':
+            result = _guide(args, root)
         elif cmd == 'unmerge':
             result = _unmerge(args, root)
         elif cmd == 'digest':

@@ -81,7 +81,7 @@ def _allowed(root: Path, value: str) -> bool:
     lay = layouts.of(root)
     return (lay.is_card(value) or lay.is_moc_page(value) or lay.is_taxonomy_file(value)
             or lay.is_source(value) or lay.is_inbox_file(value) or lay.is_review_page(value)
-            or lay.is_projection_json(value)
+            or lay.is_projection_json(value) or lay.is_guide_file(value)
             or value in {lay.registry, lay.manifest, lay.ingested, lay.catalog,
                          lay.inbox_registry, lay.conflicts, lay.pointers, lay.placement_log,
                          lay.merge_ledger, lay.review_events, *lay.standalone_files})
