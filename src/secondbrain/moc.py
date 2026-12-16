@@ -845,22 +845,20 @@ def _render_root(moc_title, moc_domains, spec, pillar_meta, pillar_counts,
         elif guide.get("org_stale"):
             text += [G["org_stale"], ""]
     headed = spec.headings > 0
+    shown = [g for g in spec.groups if g.items]
+    heads = _unique_headings([_heading(g.name) if g.name is not None else L["ungrouped"] for g in shown])
     if headed:  # a grouped map page opens with its groups, each with its pillars and cards
         text += [L["map_toc"], ""]
-        shown = [g for g in spec.groups if g.items]
-        for i, g in enumerate(shown, 1):
-            name = _heading(g.name) if g.name is not None else L["ungrouped"]
+        for i, (g, name) in enumerate(zip(shown, heads), 1):
             cards_n = sum(pillar_counts[n] + ptr_counts.get(n, 0) for n in g.items)
             text.append(L["map_toc_line"] % (i, _heading_link(name, name), len(g.items), cards_n))
         text.append("")
     text.append(L["pillars"])
     text.append("")
     numbers = {n: pillar_meta[n].order for g in spec.groups for n in g.items}
-    for g in spec.groups:
-        if not g.items:
-            continue
+    for g, head in zip(shown, heads):
         if headed:
-            text.append("### %s" % (_heading(g.name) if g.name is not None else L["ungrouped"]))
+            text.append("### %s" % head)
             if g.why:
                 text.append("")
                 text.append(g.why)
@@ -1078,14 +1076,37 @@ def _item_lines(g, p, ctx, moc_title, domain_to_moc, cards_by_id, pointer_view, 
 
 
 _HEADING_UNSAFE = re.compile(r"[\[\]|#^]")
+#: A name made only of those characters keeps them as their full-width forms (U+FF01 on; a link carries those).
+_HEADING_STANDIN = {ord(c): ord(c) + 0xFEE0 for c in "[]|#^"}
+#: What two headings of a page are compared by: their words, case and punctuation aside.
+_HEADING_PUNCT = re.compile(r"[^\w\s]+")
 
 
 def _heading(name):
     """The heading text of a section, topic or group ``name``: the characters a ``[[#heading]]`` link cannot carry
     (``[ ] | # ^``) become spaces, runs of spaces one. The page writes its headings and its links to them with this,
     so a link's target is its heading's text byte for byte (Obsidian matches a heading link after dropping
-    punctuation on both sides; a reader of the Markdown, person or model, finds the heading by the same words)."""
-    return _WS_RE.sub(" ", _HEADING_UNSAFE.sub(" ", name)).strip() or name
+    punctuation on both sides; a reader of the Markdown, person or model, finds the heading by the same words). A
+    name made only of those characters (``###``) is written with their full-width forms. Two names can give the
+    same heading: a page writes its headings through :func:`_unique_headings`."""
+    text = _WS_RE.sub(" ", _HEADING_UNSAFE.sub(" ", name)).strip()
+    return text or _WS_RE.sub(" ", name.translate(_HEADING_STANDIN)).strip() or name
+
+
+def _unique_headings(heads):
+    """The headings of one page, in page order, each one of a kind: a heading that reads like an earlier one (the
+    same words once case and punctuation are set aside) gets `` (2)``, `` (3)``... Sections named ``A | B`` and
+    ``A # B`` are both ``A B`` by :func:`_heading`; without this the second table-of-contents line would open the
+    first section. The table of contents and the headings are written from the one list this returns."""
+    seen, out = set(), []
+    for head in heads:
+        text, n = head, 1
+        while _WS_RE.sub(" ", _HEADING_PUNCT.sub(" ", text)).strip().casefold() in seen:
+            n += 1
+            text = "%s (%d)" % (head, n)
+        seen.add(_WS_RE.sub(" ", _HEADING_PUNCT.sub(" ", text)).strip().casefold())
+        out.append(text)
+    return out
 
 
 def _heading_link(heading, label):
@@ -1154,19 +1175,15 @@ def _render_outline_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards
         text.append("")
     groups = [g for g in spec.groups if g.items]
     unsectioned = L["unsectioned"]
-
-    def heading(g):
-        if g.kind == "pointers":
-            return L["pointers"][3:], L["pointers_short"]
-        name = (_heading(g.name) if g.name is not None else unsectioned) + (L["continued"] if g.continued else "")
-        return name, name
+    heads = _unique_headings([L["pointers"][3:] if g.kind == "pointers" else
+                              (_heading(g.name) if g.name is not None else unsectioned)
+                              + (L["continued"] if g.continued else "") for g in groups])
     text += [L["toc"], ""]
-    for i, g in enumerate(groups, 1):
-        head, label = heading(g)
+    for i, (g, head) in enumerate(zip(groups, heads), 1):
+        label = L["pointers_short"] if g.kind == "pointers" else head
         text.append(L["toc_line"] % (i, _heading_link(head, label), len(g.items)) + _representatives(g.items, outline))
     text.append("")
-    for g in groups:
-        head, _ = heading(g)
+    for g, head in zip(groups, heads):
         text += ["## " + head, ""]
         if g.why and not g.continued:
             text += ["_%s_" % g.why, ""]
@@ -1219,6 +1236,9 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
     headed = spec.headings > 0
     tail_label = L["unsectioned"] if any(g.kind in ("section", "topic") for g in spec.groups) else L["own_cards"]
     groups = [g for g in spec.groups if g.items]
+    heads = iter(_unique_headings([(_heading(g.name) if g.name is not None else tail_label)
+                                   + (L["continued"] if g.continued else "")
+                                   for g in groups if g.kind != "pointers"]))
     shown_neighbours = not (neighbours and first)
     for g in groups:
         if g.kind != "pointers" and not shown_neighbours:
@@ -1229,9 +1249,10 @@ def _render_pillar_page(spec, moc_title, p, root_rel, ctx, domain_to_moc, cards_
             shown_neighbours = True
         if g.kind == "pointers":
             text.append(L["pointers"])
-        elif headed:
-            text.append("## %s%s" % (_heading(g.name) if g.name is not None else tail_label,
-                                     L["continued"] if g.continued else ""))
+        else:
+            head = next(heads)
+            if headed:
+                text.append("## " + head)
         if g.kind == "pointers" or headed:
             text.append("")
             if g.why and not g.continued:

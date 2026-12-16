@@ -617,6 +617,53 @@ def test_a_heading_link_targets_its_heading_byte_for_byte_whatever_the_name():
     assert "\n### 核心 组\n" in pages["20_MOCs/平铺图.md"] and "[[#核心 组]]" in pages["20_MOCs/平铺图.md"]
 
 
+def _headings_and_targets(text, level):
+    heads = [line[len(level):] for line in text.splitlines() if line.startswith(level)]
+    return heads, re.findall(r"\[\[#([^|\]]+)", text)
+
+
+def test_two_names_that_give_the_same_heading_get_two_headings_and_two_links():
+    # `A | B` and `A # B` both read `A B` once `[ ] | # ^` are gone: the second heading of the page is told apart,
+    # so the table of contents has one link per section and each opens its own section
+    snap, *_ = _outline_snapshot()
+    tax = snap.taxonomies["平铺图"]
+    tax["pillars"][0]["sections"][0]["name"] = "A | B"
+    tax["pillars"][0]["sections"][1]["name"] = "A # B"
+    tax["groups"] = [{"name": "核心|组", "why": "w", "order": 1}, {"name": "核心#组", "why": "w", "order": 2}]
+    tax["pillars"][0]["group"], tax["pillars"][1]["group"] = "核心|组", "核心#组"
+    pages = page_texts(moc.build_mocs(snap, pointers=[]))
+    for rel, level, want in (("20_MOCs/平铺图/01支柱P--01.md", "## ", ["A B", "A B (2)"]),
+                             ("20_MOCs/平铺图.md", "### ", ["核心 组", "核心 组 (2)"])):
+        heads, targets = _headings_and_targets(pages[rel], level)
+        assert all(w in heads for w in want), (rel, heads)
+        assert len(set(heads)) == len(heads), (rel, heads)
+        assert all(w in targets for w in want) and len(set(targets)) == len(targets), (rel, targets)
+        assert all(t in heads for t in targets), (rel, targets, heads)
+    # a page not folded (no table of contents) still writes the two headings apart
+    snap, *_ = _outline_snapshot(n_first=6, n_second=3)
+    tax = snap.taxonomies["平铺图"]
+    tax["pillars"][0]["sections"][0]["name"] = "A | B"
+    tax["pillars"][0]["sections"][1]["name"] = "A B"
+    page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+    heads, _ = _headings_and_targets(page, "## ")
+    assert "A B" in heads and "A B (2)" in heads, heads
+
+
+def test_a_name_made_only_of_link_characters_keeps_them_as_full_width_forms():
+    # `###` has no word left once `#` is gone: its heading and link carry the full-width forms, never a bare `#`
+    snap, *_ = _outline_snapshot()
+    tax = snap.taxonomies["平铺图"]
+    tax["pillars"][0]["sections"][0]["name"] = "###"
+    tax["pillars"][0]["sections"][1]["name"] = "[^]"
+    page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+    heads, targets = _headings_and_targets(page, "## ")
+    assert any(h.startswith("\uff03\uff03\uff03") for h in heads), heads
+    assert any(h.startswith("\uff3b\uff3e\uff3d") for h in heads), heads
+    assert len(set(targets)) == len(targets) and all(t in heads for t in targets), (targets, heads)
+    assert not any(set("[]|#^") & set(t) for t in targets), targets
+    assert not any(set("[]|#^") & set(h) for h in heads), heads
+
+
 def test_a_pillar_page_past_25_items_folds_its_sections_and_has_a_toc():
     from secondbrain import pointers as pointer_store
     snap, first, second, loose = _outline_snapshot()
