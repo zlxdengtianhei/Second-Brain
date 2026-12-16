@@ -493,8 +493,13 @@ def describe_moc_changes(root: Path, changes) -> dict:
 
 
 def refresh(root: Path, *, job_id: str, domains: list[str] | None = None, apply: bool = False):
+    """`sb refresh`: the map pages from the vault; a preview unless ``apply``. With ``apply``, guide files where an
+    earlier version kept them are moved first (:func:`secondbrain.guide.move_old_files`), so the pages carry their
+    texts; the preview lists them (``guide_old_files``)."""
     from datetime import date
+    from . import guide
     from .moc import build_mocs
+    moved = guide.move_old_files(root) if apply else None
     s = read_snapshot(root)
     classification.writable_snapshot(s)
     if domains and not set(domains) <= s.catalog['domains'].keys():
@@ -502,8 +507,10 @@ def refresh(root: Path, *, job_id: str, domains: list[str] | None = None, apply:
     if not apply:
         p = build_mocs(s, affected_domains=set(domains) if domains else None)
         changes = classification.projection_changes(root, p)
+        old = [i['path'] for i in s.issues if i.get('code') == 'guide_old_location']
         return {'status': 'planned', 'changed_files': len(changes), 'drift': describe_moc_changes(root, changes),
-                'metrics': p.metrics, 'issues': p.issues, 'paths': [c.relative_path for c in changes]}
+                'metrics': p.metrics, 'issues': p.issues, 'paths': [c.relative_path for c in changes],
+                **({'guide_old_files': old} if old else {})}
     packet = {'kind': jobs.PROJECTION_KIND, 'projection': 'refresh', 'date': date.today().isoformat(),
               'options': {'domains': list(domains or [])}, 'snapshot_fingerprint': s.fingerprint}
     state = jobs.create(root, job_id, jobs.PROJECTION_KIND, packet)
@@ -512,7 +519,8 @@ def refresh(root: Path, *, job_id: str, domains: list[str] | None = None, apply:
     p = build_mocs(s, affected_domains=set(domains) if domains else None)
     changes = classification.projection_changes(root, p)
     result = {'status': 'applied', 'changed_files': len(changes), 'metrics': p.metrics,
-              'issues': p.issues, 'paths': [c.relative_path for c in changes]}
+              'issues': p.issues, 'paths': [c.relative_path for c in changes],
+              **({'guide_moved': moved} if moved else {})}
     return jobs.freeze_projection(root, job_id, changes,
                                   checks=classification.snapshot_checks(s, changes), result=result)
 

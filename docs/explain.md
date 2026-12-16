@@ -203,7 +203,8 @@ written in the same write): in a vault whose organisation page `sb refresh` has 
 until its next write after that (`sb docs`, `sb daily`).
 
 The texts are kept in `_data/secondbrain/guide/maps/<map>.json` and `guide/home.json` (the maps in a folder of their own,
-so no map title can name HOME's file), not in the taxonomy (`sb curate`
+so no map title can name HOME's file; a file an earlier build kept right under `guide/` is listed by `sb status` and
+moved by `sb refresh --apply` or `sb guide --apply`), not in the taxonomy (`sb curate`
 replaces a taxonomy's pillars whole). A pillar's texts are current while its name, why, section names and its
 siblings' names and whys are as they were written from, and its cards overlap the old ones by 0.8 or more (Jaccard),
 so an ingest of a few cards does not make them be written again; a card's level while its title and first sentence

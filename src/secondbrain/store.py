@@ -81,7 +81,7 @@ def _allowed(root: Path, value: str) -> bool:
     lay = layouts.of(root)
     return (lay.is_card(value) or lay.is_moc_page(value) or lay.is_taxonomy_file(value)
             or lay.is_source(value) or lay.is_inbox_file(value) or lay.is_review_page(value)
-            or lay.is_projection_json(value) or lay.is_guide_file(value)
+            or lay.is_projection_json(value) or lay.is_guide_file(value) or lay.old_guide_target(value) is not None
             or value in {lay.registry, lay.manifest, lay.ingested, lay.catalog,
                          lay.inbox_registry, lay.conflicts, lay.pointers, lay.placement_log,
                          lay.merge_ledger, lay.review_events, *lay.standalone_files})
@@ -546,7 +546,10 @@ def _validate_moves(rows: list[dict], lay) -> None:
     * a card move between domains: only domain/pillar/topic and the matching
       ``flashcards/<domain>`` tag may differ; id, body and review data stay;
     * an inbox archive: an inbox file is removed only when the same
-      transaction writes byte-identical content into the sources folder.
+      transaction writes byte-identical content into the sources folder;
+    * a guide file where an earlier version kept it: removed only when the
+      same transaction writes byte-identical content where it belongs now
+      (:meth:`VaultLayout.old_guide_target`).
 
     Besides moves, a generated pillar page may be removed (a rebuilt map that
     no longer has it, :mod:`secondbrain.flatten`); its bytes stay in the journal.
@@ -561,6 +564,11 @@ def _validate_moves(rows: list[dict], lay) -> None:
         if old['before'] is not None and lay.is_inbox_file(old['path']):
             if not any(lay.is_source(r['path']) and r['after'] == old['before'] for r in rows):
                 raise ValueError('an inbox file can be removed only when the same transaction stores identical bytes in the sources folder')
+            continue
+        if old['before'] is not None and lay.old_guide_target(old['path']) is not None:
+            if not any(r['path'] == lay.old_guide_target(old['path']) and r['after'] == old['before'] for r in rows):
+                raise ValueError('a guide file where an earlier version kept it can be removed only when the same '
+                                 'transaction writes identical bytes where it belongs now')
             continue
         if old['before'] is not None and lay.is_moc_page(old['path']):
             from .flatten import generated_page  # a generated page the rebuilt map no longer has

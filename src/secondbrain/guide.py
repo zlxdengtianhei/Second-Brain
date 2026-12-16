@@ -844,6 +844,30 @@ def apply(root: Path, job_id: str) -> dict:
     return jobs.finish_transaction(root, job_id, result, changes, checks=snapshot_checks(snapshot, changes))
 
 
+def move_old_files(root: Path) -> dict | None:
+    """Move the guide files an earlier version wrote right under the guide folder to where they belong now
+    (:meth:`VaultLayout.old_guide_target`), in one transaction: ``{moved: [new paths], left: [old paths]}``, None
+    when there are none. A file whose new place is taken already is left where it is, still reported by `sb status`
+    (the file there was written later and is the one read; the old one is the owner's to delete)."""
+    import uuid
+    from .store import apply_changes
+    from .vault import old_guide_files
+    root = Path(root)
+    changes, moved, left = [], [], []
+    for old, new in old_guide_files(root, layouts.of(root)):
+        raw = read_bytes(root, old)
+        if read_bytes(root, new) is not None:
+            left.append(old)
+            continue
+        changes += [Change(new, None, raw), Change(old, digest(raw), None)]
+        moved.append(new)
+    if not moved and not left:
+        return None
+    if changes:
+        apply_changes(root, f'guide-move-{uuid.uuid4().hex[:12]}', changes)
+    return {'moved': moved, 'left': left}
+
+
 # --------------------------------------------------------------------------
 # A whole run
 # --------------------------------------------------------------------------
@@ -880,11 +904,13 @@ def run(root: Path, *, producer=None, reviewer=None, domain: str | None = None, 
         home: bool = False, force: bool = False, apply_changes: bool = False) -> dict:
     """`sb guide`: without ``apply_changes`` list the jobs it would run (no model call); with it, run each job
     (writer, reviewer, apply) in order: the pillars, then each map's paragraph, then HOME, each prepared from the
-    vault as the jobs before it left it. A pillar a split sibling names back after its own job is run once more. A
+    vault as the jobs before it left it (guide files where an earlier version kept them are moved first,
+    :func:`move_old_files`). A pillar a split sibling names back after its own job is run once more. A
     host executor hands the first job off and the run stops there (continue with ``sb guide --job``)."""
     from .runner import run_job
     from .vault import read_snapshot
     root = Path(root)
+    moved = move_old_files(root) if apply_changes else None
     snapshot = read_snapshot(root)
     first = targets(snapshot, domain=domain, pillar=pillar, home=home, force=force)
     if not apply_changes:
@@ -916,7 +942,8 @@ def run(root: Path, *, producer=None, reviewer=None, domain: str | None = None, 
             if not rows:
                 break
     after = report(read_snapshot(root))
-    return {'status': 'applied', 'runs': runs, 'stale': after['stale'], 'unresolved': after['unresolved']}
+    return {'status': 'applied', 'runs': runs, 'stale': after['stale'], 'unresolved': after['unresolved'],
+            **({'guide_moved': moved} if moved else {})}
 
 
 def _key(row: dict) -> tuple:

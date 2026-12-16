@@ -125,6 +125,17 @@ class VaultLayout:
     def guide_home(self) -> str:
         return f'{self.guide_dir}/home.json'
 
+    def old_guide_target(self, rel: str) -> str | None:
+        """Where a guide file of the version before the maps had their folder belongs now: ``<map title>.json``
+        right under :attr:`guide_dir` goes to ``maps/``, ``_home.json`` is ``home.json``; None for any other path.
+        That version never reached a release; this is kept for the vaults that ran it, which `sb refresh --apply`
+        and `sb guide --apply` move (:func:`secondbrain.guide.move_old_files`)."""
+        rest = self._under(rel, self.guide_dir)
+        if rel == self.guide_home or rest is None or len(rest) != 1 or not rest[0].endswith('.json') \
+                or len(rest[0]) <= 5:
+            return None
+        return self.guide_home if rest[0] == '_home.json' else self.guide_path(rest[0][:-5])
+
     @property
     def review_events(self) -> str:
         return f'{self.data}/review_events.jsonl'

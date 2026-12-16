@@ -502,6 +502,56 @@ def test_an_unreadable_guide_file_takes_its_texts_off_the_pages_and_stops_no_wri
     assert json.loads(page(vault, f'_data/secondbrain/guide/maps/{COMP}.json'))['schema'] == 'sb.guide/1'
 
 
+def _to_old_places(vault):
+    """Put the guide files where the version before ``maps/`` kept them: ``<map title>.json`` and ``_home.json``
+    right under the guide folder."""
+    base = vault / '_data/secondbrain/guide'
+    for f in sorted((base / 'maps').iterdir()):
+        f.rename(base / f.name)
+    (base / 'maps').rmdir()
+    (base / 'home.json').rename(base / '_home.json')
+    return base
+
+
+def test_guide_files_where_an_earlier_version_kept_them_are_reported_then_moved(vault, capsys):
+    run_guide(vault, domain='computing')
+    base = vault / '_data/secondbrain/guide'
+    kept = {p.name: p.read_bytes() for p in [base / 'home.json', *sorted((base / 'maps').iterdir())]}
+    _to_old_places(vault)
+    old = sorted(['_data/secondbrain/guide/_home.json', f'_data/secondbrain/guide/{COMP}.json'])
+    snapshot = read_snapshot(vault)
+    assert sorted(i['path'] for i in snapshot.issues if i['code'] == 'guide_old_location') == old
+    assert snapshot.guides == {}  # not read: only reported
+    assert cli.main(['--vault', str(vault), 'status']) == 0
+    assert sorted(i['path'] for i in json.loads(capsys.readouterr().out)['issues']
+                  if i['code'] == 'guide_old_location') == old
+    assert cli.main(['--vault', str(vault), 'refresh']) == 0  # the preview names them and moves nothing
+    assert sorted(json.loads(capsys.readouterr().out)['guide_old_files']) == old
+    assert (base / '_home.json').is_file() and not (base / 'maps').exists()
+    assert cli.main(['--vault', str(vault), 'refresh', '--apply']) == 0  # moved first, so the pages keep the texts
+    out = json.loads(capsys.readouterr().out)
+    assert sorted(out['guide_moved']['moved']) == sorted(['_data/secondbrain/guide/home.json',
+                                                          f'_data/secondbrain/guide/maps/{COMP}.json'])
+    assert sorted(p.name for p in base.iterdir()) == ['home.json', 'maps']
+    assert {p.name: p.read_bytes() for p in [base / 'home.json', *sorted((base / 'maps').iterdir())]} == kept
+    assert '· 讲：' in page(vault, f'20_MOCs/{COMP}.md')
+    snapshot = read_snapshot(vault)
+    assert not [i for i in snapshot.issues if i['code'] == 'guide_old_location'] and snapshot.guides['maps'][COMP]
+    # `sb guide --apply` moves them too, before it looks for what is out of date: nothing is written again; an old
+    # file whose new place is taken stays, reported (the one there was written later and is read)
+    _to_old_places(vault)
+    (base / 'maps').mkdir()
+    (base / 'maps' / f'{COMP}.json').write_bytes(kept[f'{COMP}.json'])
+    calls = []
+    done = run_guide(vault, producer=writer(calls), domain='computing')
+    assert done['runs'] == [] and calls == []
+    assert done['guide_moved'] == {'moved': ['_data/secondbrain/guide/home.json'],
+                                   'left': [f'_data/secondbrain/guide/{COMP}.json']}
+    assert sorted(p.name for p in base.iterdir()) == sorted([f'{COMP}.json', 'home.json', 'maps'])
+    [left] = [i for i in read_snapshot(vault).issues if i['code'] == 'guide_old_location']
+    assert left['path'] == f'_data/secondbrain/guide/{COMP}.json' and 'Delete this one' in left['detail']
+
+
 # ---------------------------------------------------------------------------
 # short scope lines, HOME's largest pillars, where the organisation page is linked
 # ---------------------------------------------------------------------------
