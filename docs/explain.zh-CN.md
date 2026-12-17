@@ -101,7 +101,7 @@ sb recover <job> --rollback                                  # every byte back
 `ORGANISATION.md`）：几层、几条线、拆分与学习顺序怎样定，找卡怎样走、agent 先读哪几行，以及每个领域最近一次拆分的
 依据。它由模板和地图页一起生成，不调模型。HOME 只在这一页已经有了（或同一次写入会写出它）时才链接它：`sb refresh` 还没写出组织页的库，HOME 要等那之后下一次写（`sb docs`、`sb daily`）才有这一行。
 
-说明存在 `_data/secondbrain/guide/maps/<地图>.json` 和 `guide/home.json`（地图单放一个文件夹，地图叫什么名字都不会和首页的文件同名），不写进分类文件（`sb curate` 会整个替换分类文件的
+说明存在 `_data/secondbrain/guide/maps/<地图>.json` 和 `guide/home.json`（地图单放一个文件夹，地图叫什么名字都不会和首页的文件同名；早先的版本直接放在 `guide/` 下的文件，`sb status` 会列出，`sb refresh --apply` 或 `sb guide --apply` 把它挪过去），不写进分类文件（`sb curate` 会整个替换分类文件的
 支柱）。支柱的说明在这些都没变时算新：支柱名、why、各节名、兄弟支柱的名和 why，且新旧成员的重合度不低于 0.8
 （Jaccard），所以录入几张新卡不会触发重写；卡的级在标题和首句没变时算新；组织思路在各支柱、分组和卡数（取到十位）
 没变时算新；首页一句在这一域的问题和支柱名没变时算新。页上只显示新的说明；过期或没写过的，页面照没有它时的样子。

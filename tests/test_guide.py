@@ -502,6 +502,126 @@ def test_an_unreadable_guide_file_takes_its_texts_off_the_pages_and_stops_no_wri
     assert json.loads(page(vault, f'_data/secondbrain/guide/maps/{COMP}.json'))['schema'] == 'sb.guide/1'
 
 
+def _to_old_places(vault):
+    """Put the guide files where the version before ``maps/`` kept them: ``<map title>.json`` and ``_home.json``
+    right under the guide folder."""
+    base = vault / '_data/secondbrain/guide'
+    for f in sorted((base / 'maps').iterdir()):
+        f.rename(base / f.name)
+    (base / 'maps').rmdir()
+    (base / 'home.json').rename(base / '_home.json')
+    return base
+
+
+def test_guide_files_where_an_earlier_version_kept_them_are_reported_then_moved(vault, capsys):
+    run_guide(vault, domain='computing')
+    base = vault / '_data/secondbrain/guide'
+    kept = {p.name: p.read_bytes() for p in [base / 'home.json', *sorted((base / 'maps').iterdir())]}
+    _to_old_places(vault)
+    old = sorted(['_data/secondbrain/guide/_home.json', f'_data/secondbrain/guide/{COMP}.json'])
+    snapshot = read_snapshot(vault)
+    assert sorted(i['path'] for i in snapshot.issues if i['code'] == 'guide_old_location') == old
+    assert snapshot.guides == {}  # not read: only reported
+    assert cli.main(['--vault', str(vault), 'status']) == 0
+    assert sorted(i['path'] for i in json.loads(capsys.readouterr().out)['issues']
+                  if i['code'] == 'guide_old_location') == old
+    assert cli.main(['--vault', str(vault), 'refresh']) == 0  # the preview names them and moves nothing
+    assert sorted(json.loads(capsys.readouterr().out)['guide_old_files']) == old
+    assert (base / '_home.json').is_file() and not (base / 'maps').exists()
+    assert cli.main(['--vault', str(vault), 'refresh', '--apply']) == 0  # moved first, so the pages keep the texts
+    out = json.loads(capsys.readouterr().out)
+    assert out['guide_moved']['job_id'].startswith('guide-move-')  # the move's own transaction, to roll back
+    assert sorted(out['guide_moved']['moved']) == sorted(['_data/secondbrain/guide/home.json',
+                                                          f'_data/secondbrain/guide/maps/{COMP}.json'])
+    assert sorted(p.name for p in base.iterdir()) == ['home.json', 'maps']
+    assert {p.name: p.read_bytes() for p in [base / 'home.json', *sorted((base / 'maps').iterdir())]} == kept
+    assert '· 讲：' in page(vault, f'20_MOCs/{COMP}.md')
+    snapshot = read_snapshot(vault)
+    assert not [i for i in snapshot.issues if i['code'] == 'guide_old_location'] and snapshot.guides['maps'][COMP]
+    # `sb guide --apply` moves them too, before it looks for what is out of date: nothing is written again; an old
+    # file whose new place is taken stays, reported (the one there was written later and is read)
+    _to_old_places(vault)
+    (base / 'maps').mkdir()
+    (base / 'maps' / f'{COMP}.json').write_bytes(kept[f'{COMP}.json'])
+    calls = []
+    done = run_guide(vault, producer=writer(calls), domain='computing')
+    assert done['runs'] == [] and calls == []
+    assert done['guide_moved']['job_id'].startswith('guide-move-')
+    assert {k: v for k, v in done['guide_moved'].items() if k != 'job_id'} == {
+        'moved': ['_data/secondbrain/guide/home.json'], 'left': [f'_data/secondbrain/guide/{COMP}.json']}
+    assert sorted(p.name for p in base.iterdir()) == sorted([f'{COMP}.json', 'home.json', 'maps'])
+    [left] = [i for i in read_snapshot(vault).issues if i['code'] == 'guide_old_location']
+    assert left['path'] == f'_data/secondbrain/guide/{COMP}.json' and 'Delete this one' in left['detail']
+
+
+def _guide_bytes(vault):
+    base = vault / '_data/secondbrain/guide'
+    return {p.relative_to(base).as_posix(): p.read_bytes() for p in sorted(base.rglob('*')) if p.is_file()}
+
+
+@pytest.mark.parametrize('case', ['broken_vault', 'language', 'unknown_domain', 'job_bound', 'guide_no_writer',
+                                  'guide_broken_vault'])
+def test_a_call_refused_moves_no_guide_file(vault, case):
+    # every check that refuses `sb refresh --apply` or `sb guide --apply` comes before the move: a refused call
+    # leaves the guide files where an earlier version kept them, byte for byte
+    from secondbrain import jobs, service
+    run_guide(vault, domain='computing')
+    if case == 'job_bound':
+        service.refresh(vault, job_id='r-used', domains=['computing'], apply=True)
+    _to_old_places(vault)
+    if case in ('broken_vault', 'guide_broken_vault'):
+        (vault / '_data/secondbrain/catalog.json').write_text('{not json', encoding='utf-8')
+    if case == 'language':
+        config.activate(replace(config.Settings(), card_language='en', card_language_set=True))
+    before = _guide_bytes(vault)
+    refused = {'broken_vault': (ValueError, 'nothing is written'), 'language': (ValueError, 'nothing was written'),
+               'unknown_domain': (ValueError, 'unknown domain'), 'job_bound': (jobs.Conflict, 'other input'),
+               'guide_no_writer': (ValueError, 'needs a writer'),
+               'guide_broken_vault': (ValueError, 'nothing is written')}[case]
+    with pytest.raises(refused[0], match=refused[1]):
+        if case == 'guide_no_writer':
+            guide.run(vault, apply_changes=True)
+        elif case == 'guide_broken_vault':
+            run_guide(vault)
+        else:
+            service.refresh(vault, job_id='r-used' if case == 'job_bound' else 'r-new', apply=True,
+                            domains=['no_such_domain'] if case == 'unknown_domain' else None)
+    assert _guide_bytes(vault) == before
+
+
+def test_a_file_under_the_guide_folder_that_is_no_guide_file_is_left_alone(vault, capsys):
+    base = vault / '_data/secondbrain/guide'
+    base.mkdir(parents=True)
+    (base / 'notes.json').write_text('{"mine": true}', encoding='utf-8')
+    (base / 'draft.json').write_text('{not json', encoding='utf-8')
+    before = _guide_bytes(vault)
+    assert not [i for i in read_snapshot(vault).issues if i['code'] == 'guide_old_location']
+    assert cli.main(['--vault', str(vault), 'refresh', '--apply']) == 0
+    assert 'guide_moved' not in json.loads(capsys.readouterr().out)
+    assert _guide_bytes(vault) == before
+
+
+def test_a_hand_off_says_what_was_moved_and_a_file_gone_meanwhile_is_passed_over(vault, monkeypatch):
+    from secondbrain.executors.base import Result
+
+    class Host:
+        name = family = model = 'host'
+        endpoint_host = 'local'
+
+        def run(self, task):
+            return Result(status='awaiting_submission', output=None, error=None, handoff={'prompt': 'x'})
+
+    run_guide(vault, domain='computing')
+    base = _to_old_places(vault)
+    gone = f'_data/secondbrain/guide/{COMP}.json'
+    real = guide.read_bytes
+    monkeypatch.setattr(guide, 'read_bytes', lambda root, rel: None if rel == gone else real(root, rel))
+    out = guide.run(vault, producer=Host(), reviewer=Host(), force=True, apply_changes=True)
+    assert out['status'] == 'awaiting_submission'
+    assert out['guide_moved']['moved'] == ['_data/secondbrain/guide/home.json'] and out['guide_moved']['left'] == []
+    assert (base / f'{COMP}.json').is_file() and (base / 'home.json').is_file()
+
+
 # ---------------------------------------------------------------------------
 # short scope lines, HOME's largest pillars, where the organisation page is linked
 # ---------------------------------------------------------------------------

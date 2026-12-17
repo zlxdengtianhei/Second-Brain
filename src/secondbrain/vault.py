@@ -115,7 +115,8 @@ class Snapshot:
     layout: object = None  # secondbrain.layout.VaultLayout used to read this snapshot
     #: The texts `sb guide` wrote for the pages (:mod:`secondbrain.guide`): ``{"maps": {map title: doc},
     #: "home": doc}``, empty when none was written. A file that cannot be read is left out and reported as a
-    #: ``guide_unreadable`` issue, which does not stop writes (the next `sb guide` writes the file again).
+    #: ``guide_unreadable`` issue, which does not stop writes (the next `sb guide` writes the file again); a file
+    #: where an earlier version kept it is not read either, reported as ``guide_old_location`` until it is moved.
     guides: dict = field(default_factory=dict)
 
 
@@ -580,6 +581,27 @@ def _load_catalog(root, issues, explicit, observed=None, catalog_rel=CATALOG_REL
 GUIDE_SCHEMA = "sb.guide/1"
 
 
+def old_guide_files(root, lay):
+    """``[(path, where it belongs now)]``: the guide files an earlier version wrote right under
+    :attr:`VaultLayout.guide_dir` (:meth:`VaultLayout.old_guide_target`). Only a ``sb.guide/1`` mapping is one; any
+    other file there is not the program's and is left alone."""
+    base = os.path.join(str(root), *lay.guide_dir.split("/"))
+    out = []
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
+        rel = lay.guide_dir + "/" + name
+        full = os.path.join(base, name)
+        new = lay.old_guide_target(rel)
+        if new is None or not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            doc = json.loads(open(full, "rb").read().decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(doc, dict) and doc.get("schema") == GUIDE_SCHEMA:
+            out.append((rel, new))
+    return out
+
+
 def _load_guides(root, issues, lay):
     """The guide files of the vault (``{"maps": {title: doc}, "home": doc}``, only the parts present) and their
     hashes: ``home.json`` and ``maps/<title>.json`` under :attr:`VaultLayout.guide_dir`. A file that is not a
@@ -588,6 +610,13 @@ def _load_guides(root, issues, lay):
     maps_dir = os.path.join(str(root), *lay.guide_maps.split("/"))
     names = [lay.guide_home] + [lay.guide_maps + "/" + name for name in
                                 (sorted(os.listdir(maps_dir)) if os.path.isdir(maps_dir) else ())]
+    for rel, new in old_guide_files(root, lay):
+        issues.append({"code": "guide_old_location", "path": rel,
+                       "detail": ("guide file where an earlier version kept it; not read. `sb refresh --apply` or "
+                                  "`sb guide --apply` moves it to %s" % new)
+                       if not os.path.isfile(os.path.join(str(root), *new.split("/"))) else
+                       ("guide file where an earlier version kept it; not read: %s, written later, is read. Delete "
+                        "this one" % new)})
     for rel in names:
         full = os.path.join(str(root), *rel.split("/"))
         if not lay.is_guide_file(rel) or not os.path.isfile(full) or os.path.islink(full):

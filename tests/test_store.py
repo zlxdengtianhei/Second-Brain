@@ -200,6 +200,33 @@ def test_paired_card_move_can_resume_and_rollback_exact_bytes(tmp_path):
     assert not (root / '10_Knowledge/other/a.md').exists()
 
 
+def test_a_guide_file_where_an_earlier_version_kept_it_moves_only_into_a_new_file(tmp_path):
+    # removing it is allowed with the same bytes written where it belongs now, as a new file (resume and rollback
+    # too); never over a file already there, whatever the caller checked
+    root = vault(tmp_path)
+    base = root / '_data/secondbrain/guide'
+    (base / 'maps').mkdir(parents=True)
+    old, there = b'{"schema": "sb.guide/1", "n": 1}\n', b'{"schema": "sb.guide/1", "n": 2}\n'
+    (base / 'A.json').write_bytes(old)
+    (base / 'maps/A.json').write_bytes(there)
+    over = [Change('_data/secondbrain/guide/maps/A.json', digest(there), old),
+            Change('_data/secondbrain/guide/A.json', digest(old), None)]
+    with pytest.raises(ValueError, match='as a new file'):
+        apply_changes(root, 'guide-over', over)
+    assert (base / 'A.json').read_bytes() == old and (base / 'maps/A.json').read_bytes() == there
+    (base / 'maps/A.json').unlink()
+    move = [Change('_data/secondbrain/guide/maps/A.json', None, old),
+            Change('_data/secondbrain/guide/A.json', digest(old), None)]
+    with pytest.raises(RuntimeError):
+        apply_changes(root, 'guide-move', move, _crash_after=1)
+    recover(root, 'guide-move', 'rollback')
+    assert (base / 'A.json').read_bytes() == old and not (base / 'maps/A.json').exists()
+    with pytest.raises(RuntimeError):
+        apply_changes(root, 'guide-move-2', move, _crash_after=1)
+    recover(root, 'guide-move-2')
+    assert not (base / 'A.json').exists() and (base / 'maps/A.json').read_bytes() == old
+
+
 @pytest.mark.parametrize('bad', ['delete_only', 'body_change', 'sr_change', 'wrong_domain'])
 def test_move_cannot_be_used_for_arbitrary_deletion_or_content_edits(tmp_path, bad):
     root = vault(tmp_path)

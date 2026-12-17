@@ -844,6 +844,41 @@ def apply(root: Path, job_id: str) -> dict:
     return jobs.finish_transaction(root, job_id, result, changes, checks=snapshot_checks(snapshot, changes))
 
 
+def move_old_files(root: Path, snapshot) -> dict | None:
+    """Move the guide files an earlier version wrote right under the guide folder to where they belong now
+    (:meth:`VaultLayout.old_guide_target`), in one transaction: ``{moved: [new paths], left: [old paths], job_id:
+    the transaction's id}`` (``job_id`` only when something moved), None when there are none. A file whose new place
+    is taken already is left where it is, still reported by `sb status` (the file there was written later and is the
+    one read; the old one is the owner's to delete); one gone since the folder was listed is passed over.
+
+    ``snapshot`` is the vault as read just before (:func:`secondbrain.vault.read_snapshot`); nothing moves unless a
+    write through it is allowed (:func:`secondbrain.classification.writable_snapshot`, which raises). A caller makes
+    every check that can refuse its own write before this, and reads the vault again when something moved."""
+    import uuid
+    from .classification import writable_snapshot
+    from .store import apply_changes
+    from .vault import old_guide_files
+    root = Path(root)
+    changes, moved, left = [], [], []
+    for old, new in old_guide_files(root, layouts.of(root)):
+        raw = read_bytes(root, old)
+        if raw is None:
+            continue
+        if read_bytes(root, new) is not None:
+            left.append(old)
+            continue
+        changes += [Change(new, None, raw), Change(old, digest(raw), None)]
+        moved.append(new)
+    if not moved and not left:
+        return None
+    if not changes:
+        return {'moved': moved, 'left': left}
+    writable_snapshot(snapshot)
+    job_id = f'guide-move-{uuid.uuid4().hex[:12]}'
+    apply_changes(root, job_id, changes)
+    return {'moved': moved, 'left': left, 'job_id': job_id}
+
+
 # --------------------------------------------------------------------------
 # A whole run
 # --------------------------------------------------------------------------
@@ -880,8 +915,10 @@ def run(root: Path, *, producer=None, reviewer=None, domain: str | None = None, 
         home: bool = False, force: bool = False, apply_changes: bool = False) -> dict:
     """`sb guide`: without ``apply_changes`` list the jobs it would run (no model call); with it, run each job
     (writer, reviewer, apply) in order: the pillars, then each map's paragraph, then HOME, each prepared from the
-    vault as the jobs before it left it. A pillar a split sibling names back after its own job is run once more. A
-    host executor hands the first job off and the run stops there (continue with ``sb guide --job``)."""
+    vault as the jobs before it left it (guide files where an earlier version kept them are moved first,
+    :func:`move_old_files`, once the options are checked). A pillar a split sibling names back after its own job is
+    run once more. A host executor hands the first job off and the run stops there (continue with ``sb guide
+    --job``)."""
     from .runner import run_job
     from .vault import read_snapshot
     root = Path(root)
@@ -894,6 +931,7 @@ def run(root: Path, *, producer=None, reviewer=None, domain: str | None = None, 
     if producer is None or reviewer is None:
         raise ValueError('sb guide --apply needs a writer and a reviewer ([guide.writer] and [guide.reviewer], or '
                          'the [explain], [export] or [executor] pairs)')
+    moved = move_old_files(root, snapshot)  # each job below reads the vault again
     done, runs = {}, []
     phases = ('pillar', 'map', 'home')
     for phase in phases:
@@ -912,11 +950,12 @@ def run(root: Path, *, producer=None, reviewer=None, domain: str | None = None, 
                 runs.append(_summary(out))
                 if out.get('status') == 'awaiting_submission':
                     return {'status': 'awaiting_submission', 'job_id': state['job_id'], 'handoff': out.get('handoff'),
-                            'runs': runs}
+                            'runs': runs, **({'guide_moved': moved} if moved else {})}
             if not rows:
                 break
     after = report(read_snapshot(root))
-    return {'status': 'applied', 'runs': runs, 'stale': after['stale'], 'unresolved': after['unresolved']}
+    return {'status': 'applied', 'runs': runs, 'stale': after['stale'], 'unresolved': after['unresolved'],
+            **({'guide_moved': moved} if moved else {})}
 
 
 def _key(row: dict) -> tuple:
