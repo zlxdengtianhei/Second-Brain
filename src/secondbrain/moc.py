@@ -1078,33 +1078,43 @@ def _item_lines(g, p, ctx, moc_title, domain_to_moc, cards_by_id, pointer_view, 
 _HEADING_UNSAFE = re.compile(r"[\[\]|#^]")
 #: A name made only of those characters keeps them as their full-width forms (U+FF01 on; a link carries those).
 _HEADING_STANDIN = {ord(c): ord(c) + 0xFEE0 for c in "[]|#^"}
-#: What two headings of a page are compared by: their words, case and punctuation aside.
-_HEADING_PUNCT = re.compile(r"[^\w\s]+")
+#: The characters Obsidian sets aside when it matches a heading link to a heading (its ``stripHeading``: each becomes a
+#: space, runs of spaces one, ends trimmed, lower case). Two headings of a page that give the same text this way are one
+#: link target; ``-``, ``'``, full-width and CJK punctuation are not among them.
+_HEADING_LINK_IGNORED = re.compile(r"[!\"#$%&()*+,.:;<=>?@^`{|}~/\[\]\\\r\n]")
 
 
 def _heading(name):
     """The heading text of a section, topic or group ``name``: the characters a ``[[#heading]]`` link cannot carry
     (``[ ] | # ^``) become spaces, runs of spaces one. The page writes its headings and its links to them with this,
-    so a link's target is its heading's text byte for byte (Obsidian matches a heading link after dropping
-    punctuation on both sides; a reader of the Markdown, person or model, finds the heading by the same words). A
-    name made only of those characters (``###``) is written with their full-width forms. Two names can give the
-    same heading: a page writes its headings through :func:`_unique_headings`."""
+    so a link's target is its heading's text byte for byte (Obsidian matches a heading link after setting aside
+    some ASCII punctuation on both sides, :data:`_HEADING_LINK_IGNORED`; a reader of the Markdown, person or model,
+    finds the heading by the same words). A name made only of those characters (``###``) is written with their
+    full-width forms. Two names can give the same heading: a page writes its headings through
+    :func:`_unique_headings`."""
     text = _WS_RE.sub(" ", _HEADING_UNSAFE.sub(" ", name)).strip()
     return text or _WS_RE.sub(" ", name.translate(_HEADING_STANDIN)).strip() or name
 
 
+def _heading_key(text):
+    """What Obsidian matches a heading link by (:data:`_HEADING_LINK_IGNORED`): two headings with one key are one
+    link target."""
+    return _WS_RE.sub(" ", _HEADING_LINK_IGNORED.sub(" ", text)).strip().lower()
+
+
 def _unique_headings(heads):
-    """The headings of one page, in page order, each one of a kind: a heading that reads like an earlier one (the
-    same words once case and punctuation are set aside) gets `` (2)``, `` (3)``... Sections named ``A | B`` and
-    ``A # B`` are both ``A B`` by :func:`_heading`; without this the second table-of-contents line would open the
-    first section. The table of contents and the headings are written from the one list this returns."""
+    """The headings of one page, in page order, each one of a kind: a heading a link cannot tell from an earlier one
+    (the same :func:`_heading_key`) gets `` (2)``, `` (3)``... Sections named ``A | B`` and ``A # B`` are both
+    ``A B`` by :func:`_heading`; without this the second table-of-contents line would open the first section.
+    ``C`` and ``C++`` are one target in Obsidian too; ``A/B`` and ``A-B`` are not, and stay as they are. The table
+    of contents and the headings are written from the one list this returns."""
     seen, out = set(), []
     for head in heads:
         text, n = head, 1
-        while _WS_RE.sub(" ", _HEADING_PUNCT.sub(" ", text)).strip().casefold() in seen:
+        while _heading_key(text) in seen:
             n += 1
             text = "%s (%d)" % (head, n)
-        seen.add(_WS_RE.sub(" ", _HEADING_PUNCT.sub(" ", text)).strip().casefold())
+        seen.add(_heading_key(text))
         out.append(text)
     return out
 

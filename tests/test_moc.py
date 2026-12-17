@@ -664,6 +664,21 @@ def test_a_name_made_only_of_link_characters_keeps_them_as_full_width_forms():
     assert not any(set("[]|#^") & set(h) for h in heads), heads
 
 
+def test_only_headings_one_link_cannot_tell_apart_get_a_number():
+    # two headings are one link target when Obsidian reads them alike (it sets aside !"#$%&()*+,.:;<=>?@^`{|}~/[]\
+    # and case): `C++` is `C` to a link and is numbered; `A-B` is not `A/B`, full-width and CJK punctuation count
+    for names, want in ((("C", "C++", "A/B", "A-B"), ["C", "C++ (2)", "A/B", "A-B"]),
+                        (("###", "[^]", "2"), ["\uff03\uff03\uff03", "\uff3b\uff3e\uff3d", "2"]),
+                        (("甲：乙", "甲 乙"), ["甲：乙", "甲 乙"])):
+        snap, *_ = _outline_snapshot(extra_pillars=len(names) - 1)
+        tax = snap.taxonomies["平铺图"]
+        tax["groups"] = [{"name": n, "why": "w", "order": i + 1} for i, n in enumerate(names)]
+        for p, n in zip(tax["pillars"], names):
+            p["group"] = n
+        page = page_texts(moc.build_mocs(snap, pointers=[]))["20_MOCs/平铺图.md"]
+        assert _headings_and_targets(page, "### ") == (want, want), names
+
+
 def test_a_pillar_page_past_25_items_folds_its_sections_and_has_a_toc():
     from secondbrain import pointers as pointer_store
     snap, first, second, loose = _outline_snapshot()
