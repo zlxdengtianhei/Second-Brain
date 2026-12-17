@@ -583,14 +583,21 @@ GUIDE_SCHEMA = "sb.guide/1"
 
 def old_guide_files(root, lay):
     """``[(path, where it belongs now)]``: the guide files an earlier version wrote right under
-    :attr:`VaultLayout.guide_dir` (:meth:`VaultLayout.old_guide_target`)."""
+    :attr:`VaultLayout.guide_dir` (:meth:`VaultLayout.old_guide_target`). Only a ``sb.guide/1`` mapping is one; any
+    other file there is not the program's and is left alone."""
     base = os.path.join(str(root), *lay.guide_dir.split("/"))
     out = []
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
         rel = lay.guide_dir + "/" + name
         full = os.path.join(base, name)
         new = lay.old_guide_target(rel)
-        if new is not None and os.path.isfile(full) and not os.path.islink(full):
+        if new is None or not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            doc = json.loads(open(full, "rb").read().decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(doc, dict) and doc.get("schema") == GUIDE_SCHEMA:
             out.append((rel, new))
     return out
 

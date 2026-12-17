@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import classification, jobs
 from .catalog import validate_catalog
-from .store import Change, apply_changes, digest, read_bytes
+from .store import Change, apply_changes, digest, read_bytes, read_state
 from .vault import card_packet, read_snapshot
 
 
@@ -495,11 +495,12 @@ def describe_moc_changes(root: Path, changes) -> dict:
 def refresh(root: Path, *, job_id: str, domains: list[str] | None = None, apply: bool = False):
     """`sb refresh`: the map pages from the vault; a preview unless ``apply``. With ``apply``, guide files where an
     earlier version kept them are moved first (:func:`secondbrain.guide.move_old_files`), so the pages carry their
-    texts; the preview lists them (``guide_old_files``)."""
+    texts; the preview lists them (``guide_old_files``). The move comes after every check that refuses the call (a
+    vault not safe to write, an unknown domain, a job id already bound to other input), so a refused call writes
+    nothing; a job id already used runs as it was frozen, without a move."""
     from datetime import date
     from . import guide
     from .moc import build_mocs
-    moved = guide.move_old_files(root) if apply else None
     s = read_snapshot(root)
     classification.writable_snapshot(s)
     if domains and not set(domains) <= s.catalog['domains'].keys():
@@ -511,6 +512,12 @@ def refresh(root: Path, *, job_id: str, domains: list[str] | None = None, apply:
         return {'status': 'planned', 'changed_files': len(changes), 'drift': describe_moc_changes(root, changes),
                 'metrics': p.metrics, 'issues': p.issues, 'paths': [c.relative_path for c in changes],
                 **({'guide_old_files': old} if old else {})}
+    moved = None
+    if read_state(root, jobs.location(job_id)) is None:  # a new job
+        moved = guide.move_old_files(root, s)
+        if moved and moved.get('job_id'):  # the pages are made from the vault as moved
+            s = read_snapshot(root)
+            classification.writable_snapshot(s)
     packet = {'kind': jobs.PROJECTION_KIND, 'projection': 'refresh', 'date': date.today().isoformat(),
               'options': {'domains': list(domains or [])}, 'snapshot_fingerprint': s.fingerprint}
     state = jobs.create(root, job_id, jobs.PROJECTION_KIND, packet)

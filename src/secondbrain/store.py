@@ -549,7 +549,7 @@ def _validate_moves(rows: list[dict], lay) -> None:
       transaction writes byte-identical content into the sources folder;
     * a guide file where an earlier version kept it: removed only when the
       same transaction writes byte-identical content where it belongs now
-      (:meth:`VaultLayout.old_guide_target`).
+      (:meth:`VaultLayout.old_guide_target`), into a file that was not there.
 
     Besides moves, a generated pillar page may be removed (a rebuilt map that
     no longer has it, :mod:`secondbrain.flatten`); its bytes stay in the journal.
@@ -566,9 +566,10 @@ def _validate_moves(rows: list[dict], lay) -> None:
                 raise ValueError('an inbox file can be removed only when the same transaction stores identical bytes in the sources folder')
             continue
         if old['before'] is not None and lay.old_guide_target(old['path']) is not None:
-            if not any(r['path'] == lay.old_guide_target(old['path']) and r['after'] == old['before'] for r in rows):
+            if not any(r['path'] == lay.old_guide_target(old['path']) and r['before'] is None
+                       and r['after'] == old['before'] for r in rows):
                 raise ValueError('a guide file where an earlier version kept it can be removed only when the same '
-                                 'transaction writes identical bytes where it belongs now')
+                                 'transaction writes identical bytes where it belongs now, as a new file')
             continue
         if old['before'] is not None and lay.is_moc_page(old['path']):
             from .flatten import generated_page  # a generated page the rebuilt map no longer has
