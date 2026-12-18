@@ -463,10 +463,12 @@ def topic_groups(p, home_ids, topic_of):
 def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None):
     """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics,
     :func:`topic_groups`), then the members in no section. Section ids that are not members, or repeat, are issues and
-    are skipped. The cards of a section or a topic are in learning order (:func:`secondbrain.ordering.order_cards`
-    over ``cards``, ties by ``rank``); the sections keep the taxonomy's order unless relations say strongly otherwise
-    (:func:`secondbrain.ordering.check_order`; each move is appended to ``fixes``), the topics keep it.
-    ``levels`` are the current card levels `sb guide` wrote (missing: 3)."""
+    are skipped. The cards of a section, of a topic and the members in no section (all of a three-level pillar's
+    cards) are each in learning order (:func:`secondbrain.ordering.order_cards` over ``cards``, ties by ``rank``); a
+    cycle among the members in no section is a ``page_order_cycle`` issue without a ``section``. The sections keep the
+    taxonomy's order unless relations say strongly otherwise (:func:`secondbrain.ordering.check_order`; each move is
+    appended to ``fixes``), the topics keep it. The pointers keep ``ptr_ids``' order. ``levels`` are the current card
+    levels `sb guide` wrote (missing: 3; `sb guide` levels only the cards under a heading)."""
     cards = cards or {}
     valid = set(home_ids) | set(ptr_ids)
     groups, placed = [], set()
@@ -507,10 +509,12 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
                 issues.append({**issue, "moc": moc_title, "pillar": p.name, "section": t})
             groups.append(Group(t, tuple(ids), "topic"))
     pointers = tuple(c for c in ptr_ids if c not in placed)
-    tail = tuple(c for c in home_ids if c not in placed)
+    tail, cycles = ordering.order_cards([c for c in home_ids if c not in placed], cards, levels=levels, rank=rank)
+    for issue in cycles:
+        issues.append({**issue, "moc": moc_title, "pillar": p.name})
     out = ([Group(None, pointers, "pointers")] if pointers else []) + groups
     if tail:
-        out.append(Group(None, tail, "tail"))
+        out.append(Group(None, tuple(tail), "tail"))
     return out
 
 

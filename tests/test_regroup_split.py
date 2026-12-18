@@ -159,12 +159,15 @@ def test_a_pillar_within_the_split_line_or_without_sections_may_not_split(tmp_pa
         regroup.validate(pkt, split())
     monkeypatch.setattr(pagelines, 'PILLAR_SPLIT_FROM', 16)
 
-    flat, _ = build_vault(tmp_path / 'flat', sections=False)
+    flat, by_subject = build_vault(tmp_path / 'flat', sections=False)
     pkt = regroup.packet_of(read_snapshot(flat), 'rag', '大支柱')
     assert pkt['page']['sections_can_fit'] and not pkt['page']['split_allowed']
     assert {x['line'] for x in pkt['page']['over_line']} == {'pillar_cards', 'ungrouped_items'}
     ids = [m['id'] for m in pkt['members']]
-    as_cards = {**split(), 'pillars': [{**p, 'from_sections': [], 'card_ids': ids[k * 10:(k + 1) * 10]}
+    # the two subjects of the fixture by card id (the packet lists the members in page order, which is learning
+    # order, not one subject after the other)
+    halves = [by_subject[SECTIONS[0]] + by_subject[SECTIONS[1]], by_subject[SECTIONS[2]] + by_subject[SECTIONS[3]]]
+    as_cards = {**split(), 'pillars': [{**p, 'from_sections': [], 'card_ids': halves[k]}
                                          for k, p in enumerate(split()['pillars'])]}
     with pytest.raises(AnswerError, match='sections can hold this page'):
         regroup.validate(pkt, as_cards)

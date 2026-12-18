@@ -21,7 +21,7 @@ A split says two things: why these sections stand together, and how the content 
 
 ## Learning order
 
-The cards of a section follow their relations: a card another depends on, is part of, is an example of or tests comes first; where no relation decides, the level (first steps first), then how many cards of the section build on it (more first). Sections keep the taxonomy order unless the relations clearly say otherwise.
+The cards of a section, and the cards in no section, follow their relations: a card another depends on, is part of, is an example of or tests comes first; where no relation decides, the level (first steps first; a card with no level counts as the middle one), then how many cards of the same run build on it (more first). Sections keep the taxonomy order unless the relations clearly say otherwise.
 
 ## Finding a card
 

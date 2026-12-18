@@ -1,10 +1,11 @@
-"""Learning order on map pages: which cards of a section come first, and which sections of a pillar.
+"""Learning order on map pages: which cards of a section, of a topic or of the cards in no section come first,
+and which sections of a pillar.
 
 A reader of a pillar page learns it top to bottom, so the page lists first what the rest builds on. The card
 relations are the prerequisite graph: a card that another card depends on, is a part of, is an example of, is a step
 of, tests or is derived from comes before it (:data:`BEFORE`). The graph is sparse, so where no relation decides, a
-card's level (1 = first steps, 5 = advanced; 3 when none is known) does, then how many cards of the section build on
-it (more first), then the order the map already had.
+card's level (1 = first steps, 5 = advanced; 3 when none is known) does, then how many cards of the same run build
+on it (more first), then the order the map already had.
 
 This module decides the order of what a page lists; :func:`secondbrain.moc.learning_order` and
 :func:`secondbrain.moc.prerequisite_cycles` stay what the review queue and ``sb status`` read (four prerequisite edges,
