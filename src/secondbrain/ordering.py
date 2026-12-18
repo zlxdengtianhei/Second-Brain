@@ -1,10 +1,11 @@
-"""Learning order on map pages: which cards of a section come first, and which sections of a pillar.
+"""Learning order on map pages: which cards of a section, of a topic or of the cards in no section come first,
+and which sections of a pillar.
 
 A reader of a pillar page learns it top to bottom, so the page lists first what the rest builds on. The card
 relations are the prerequisite graph: a card that another card depends on, is a part of, is an example of, is a step
 of, tests or is derived from comes before it (:data:`BEFORE`). The graph is sparse, so where no relation decides, a
-card's level (1 = first steps, 5 = advanced; 3 when none is known) does, then how many cards of the section build on
-it (more first), then the order the map already had.
+card's level (1 = first steps, 5 = advanced; 3 when none is known) does, then how many cards of the same run build
+on it (more first), then the order the map already had.
 
 This module decides the order of what a page lists; :func:`secondbrain.moc.learning_order` and
 :func:`secondbrain.moc.prerequisite_cycles` stay what the review queue and ``sb status`` read (four prerequisite edges,
@@ -53,8 +54,11 @@ def order_cards(card_ids, cards, levels=None, rank=None) -> tuple[list, list]:
     Kahn's topological sort over :func:`edges`; of the cards whose predecessors are all placed, the one with the
     smallest key goes next: (level, minus the number of cards here that come after it, ``rank``, id). ``levels``
     maps id -> 1..5 (missing: :data:`DEFAULT_LEVEL`); ``rank`` maps id -> the order the map had (missing: last).
-    A cycle drops no card: when every card left waits for another, the smallest key goes next all the same, and one
-    ``page_order_cycle`` issue names the cards placed before a predecessor. Empty input gives ``([], [])``.
+    A cycle drops no card: when every card left waits for another, a cycle is broken where nothing outside it
+    leads in (a strongly connected group of the cards left, :func:`strongly_connected`, with no edge into it from
+    another group): its card of smallest key goes next, and the sort goes on as before. So a card outside every
+    cycle never goes before a card it builds on. One ``page_order_cycle`` issue names the cards so placed before a
+    predecessor of their own cycle. Empty input gives ``([], [])``.
     """
     ids = list(dict.fromkeys(card_ids))
     levels = levels or {}
@@ -80,8 +84,8 @@ def order_cards(card_ids, cards, levels=None, rank=None) -> tuple[list, list]:
             _, cid = heapq.heappop(ready)
             if cid not in left:
                 continue
-        else:  # every card left waits for another one left: a cycle
-            cid = min(left, key=key)
+        else:  # every card left waits for another one left: break a cycle that nothing left leads into
+            cid = min(_source_cycles(left, after), key=key)
             forced.append(cid)
         left.discard(cid)
         order.append(cid)
@@ -97,6 +101,57 @@ def order_cards(card_ids, cards, levels=None, rank=None) -> tuple[list, list]:
                        'detail': "these cards' order relations lead back to themselves, so each was listed before "
                                  'a card it builds on; every card is kept'})
     return order, issues
+
+
+def strongly_connected(nodes, after) -> list[list]:
+    """The strongly connected groups of the graph ``after`` (``{node: {next, ...}}``) reached from ``nodes``: each
+    group sorted, the groups sorted, a node in no cycle a group of one. Tarjan's algorithm without recursion, roots
+    and successors taken in sorted order, so the result does not depend on set order. The one walk both the page
+    order (:func:`order_cards`) and the learning-order cycles (:func:`secondbrain.moc.prerequisite_cycles`) use."""
+    index, low, on_stack, stack, groups = {}, {}, set(), [], []
+    for root in sorted(nodes):
+        if root in index:
+            continue
+        work = [(root, iter(sorted(after.get(root, ()))))]
+        index[root] = low[root] = len(index)
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, children = work[-1]
+            child = next(children, None)
+            if child is not None:
+                if child not in index:
+                    index[child] = low[child] = len(index)
+                    stack.append(child)
+                    on_stack.add(child)
+                    work.append((child, iter(sorted(after.get(child, ())))))
+                elif child in on_stack:
+                    low[node] = min(low[node], index[child])
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[node])
+            if low[node] == index[node]:
+                group = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    group.append(member)
+                    if member == node:
+                        break
+                groups.append(sorted(group))
+    return sorted(groups)
+
+
+def _source_cycles(left, after) -> list:
+    """The cards of the cycles among ``left`` that no other card of ``left`` leads into: where a cycle can be broken
+    without placing a card before a predecessor outside its cycle. Called when every card left waits for another,
+    so each such group holds two cards or more."""
+    inside = {c: {d for d in after.get(c, ()) if d in left} for c in left}
+    groups = strongly_connected(left, inside)
+    where = {c: i for i, group in enumerate(groups) for c in group}
+    fed = {where[d] for c in left for d in inside[c] if where[d] != where[c]}
+    return [c for i, group in enumerate(groups) if i not in fed for c in group]
 
 
 def section_constraints(sections, cards) -> list[tuple[str, str, int]]:

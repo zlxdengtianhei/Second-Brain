@@ -574,8 +574,10 @@ GUIDE = {
             '拆分要讲清两件事：这几节为什么在一起，和兄弟支柱在内容上有什么不同。'
             '说不出内容上的差别，或几节是同一件事的几段（一段长证明、一个流程的前后步），就不拆，留成分节。不按长度切页。', '',
             '## 学习顺序', '',
-            '节内的卡按关系排：一张卡依赖、属于、举例或测试另一张时，另一张在前；关系定不了时按深浅（入门的在前），'
-            '再按本节有多少张卡建立在它上面（多的在前）。节的次序照分类文件，关系明显相反时由程序调整。', '',
+            '节内的卡、不在任何节里的卡都按关系排：一张卡依赖、属于、举例或测试另一张时，另一张在前；'
+            '关系定不了时按深浅（入门的在前；没定级的按中间一级），再按同一组里有多少张卡建立在它上面（多的在前），'
+            '再照地图原来的次序。'
+            '节的次序照分类文件，关系明显相反时由程序调整。', '',
             '## 找卡怎样走', '',
             '首页看范围说明选领域，领域页看每个支柱那一行选支柱，支柱页看目录选节，点开那一节找卡。'
             '从卡返回时 Obsidian 回到页顶，各节仍收着，点开刚才那一节接着看。', '',
@@ -627,10 +629,11 @@ GUIDE = {
             'pillars. When no difference of content can be said, or the sections are parts of one thing (a long '
             'proof, the steps of one process), the pillar stays whole, in sections. Pages are not cut by length.', '',
             '## Learning order', '',
-            'The cards of a section follow their relations: a card another depends on, is part of, is an example of '
-            'or tests comes first; where no relation decides, the level (first steps first), then how many cards of '
-            'the section build on it (more first). Sections keep the taxonomy order unless the relations clearly say '
-            'otherwise.', '',
+            'The cards of a section, and the cards in no section, follow their relations: a card another depends on, '
+            'is part of, is an example of or tests comes first; where no relation decides, the level (first steps '
+            'first; a card with no level counts as the middle one), then how many cards of the same run build on '
+            'it (more first), then the order the map had. Sections keep the taxonomy order unless the relations '
+            'clearly say otherwise.', '',
             '## Finding a card', '',
             'On Home pick the domain by its line; on the map page the pillar by its line; on the pillar page the '
             'section by the table of contents; open the section. Back from a card, Obsidian shows the top of the page '

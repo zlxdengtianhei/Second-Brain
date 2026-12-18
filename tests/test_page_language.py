@@ -11,7 +11,10 @@ fixture gained a long sectioned pillar for it, and the pages it had before chang
 recorded with ``[maps] representatives`` off, the default); and again when the map root pages stopped showing the
 taxonomy's narrative and gained a line linking the organisation page, which the build now writes too (branch
 sb-form-v2-c; nothing else changed); and again when that line moved after the pillars by default (``[maps]
-organisation_link = "after"``, branch sb-form-v2-d; only that line changed, on the two map root pages). The fixture is small, so these tests lower
+organisation_link = "after"``, branch sb-form-v2-d; only that line changed, on the two map root pages); and again
+when the cards in no section came to be listed in learning order too (branch sb-form-v2-f; only the learning-order
+paragraph of the organisation page changed: no pillar page of the fixture had them out of order; that paragraph
+changed once more on the branch, naming the map's order as the last tie). The fixture is small, so these tests lower
 the safety line to 25 items to reach the text of a page cut in parts.
 """
 from __future__ import annotations

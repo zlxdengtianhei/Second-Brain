@@ -46,9 +46,15 @@ of one section, is rendered as before. A grouped map page opens with a table of 
 of a section, topic or group leaves out the characters a heading link cannot carry (`[ ] | # ^`, each becomes a
 space), and the table of contents links to it by those same words.
 
-Inside a section, and inside a topic of a four-level pillar, the cards are in learning order (`secondbrain.ordering`): a card comes after the cards it depends
-on, is a part of, is an example or a step of, tests or is derived from; where no relation decides, the card more
-cards of the section build on comes first, then the order the map had. Sections keep the taxonomy's order, except
+Inside a section, inside a topic of a four-level pillar, and among the cards in no section (all the cards of a
+three-level pillar with no sections), the cards are in learning order (`secondbrain.ordering`): a card comes after the
+cards it depends on, is a part of, is an example or a step of, tests or is derived from; where no relation decides,
+the card's level (`sb guide`; a card with none counts as 3) comes first, then the card more cards of the same run
+build on, then the order the map had. Where relations make a cycle, it is broken inside the cycle, at a cycle no
+other card left leads into, so a card outside it still comes after what it builds on; the page reports a
+`page_order_cycle` (without a section for the cards in no section) naming the cards placed first, unless those
+cards all belong to learning-order cycles `sb status` already counts. `sb status` and `sb regroup` count a page's lines without the
+levels (every card as 3), so their order of a group can differ from the written page's. Sections keep the taxonomy's order, except
 that a section that two or more relations say builds on a later one (and none the other way) moves behind it on
 the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. The review queue's order
 and the learning-order cycles `sb status` counts still read only `depends_on`, `follows`, `required_by` and
@@ -184,7 +190,8 @@ written from, so only texts that no longer match are written again:
   `limits`) and off the page until written again.
 - **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a
   four-level pillar's topic) where no relation does (until a card has one it counts as 3). Only the cards under a
-  heading get one: the cards in no section and those of a three-level pillar are listed in the map's order. The
+  heading are asked one: the cards in no section and those of a three-level pillar with no sections are ordered by
+  their relations, then by a level still current from when they stood under a heading, then as above. The
   writer of a pillar's texts gets its headings: its sections, or its topics, in page order; a new order of them
   makes the summary out of date.
 - **per map**: a paragraph on how the map is organised. It is written and kept; it is on the map page only with

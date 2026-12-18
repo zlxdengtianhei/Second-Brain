@@ -7,7 +7,8 @@ Four kinds of text, each kept with the fingerprint of what it was written from (
   the owner;
 - per card, its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a four-level
   pillar's topic) where no relation does (:func:`secondbrain.ordering.order_cards`); only the cards under such a
-  heading are levelled (:func:`levelled`): the page lists the rest in the map's order;
+  heading are asked a level (:func:`levelled`): the page orders the rest by their relations, then by a level still
+  current from when they stood under a heading (none: 3), then by how many cards there build on each;
 - per map, a short paragraph on how the map is organised (``org``);
 - per map, one line on HOME saying what the map covers and how it differs from the maps near it (``scope``).
 
@@ -132,8 +133,10 @@ def pillar_basis(shape: dict, pillar: dict) -> tuple[str, str, list]:
 
 def levelled(pillar: dict) -> list[str]:
     """The members of a pillar of :func:`shapes` whose level orders them on its page: those under one of its headings
-    (``sections``, a four-level pillar's topics), in member order. A three-level pillar and the cards in no section
-    are listed in the map's order, so a level would change nothing there."""
+    (``sections``, a four-level pillar's topics), in member order. The cards in no section (all the cards of a
+    three-level pillar with no sections) are not asked a level: the page orders them by their relations, then by a
+    level still current from when they stood under a heading (none: 3), then by how many of them build on each, then
+    in the map's order. :func:`map_view` keeps such a level, as it keeps every current one."""
     placed = {c for s in pillar['sections'] for c in s['cards']}
     return [cid for cid in pillar['members'] if cid in placed]
 

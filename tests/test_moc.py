@@ -369,6 +369,79 @@ def test_sections_head_a_pillar_page_in_learning_order_and_stale_ids_are_reporte
     assert (p_page.items, p_page.headings, p_page.largest_group) == (4, 3, 2)
 
 
+def _tail_order(cards, tax, cat, pillar):
+    """The cards in no section of ``pillar``'s page, in page order, and the issues of the build."""
+    snap = snapshot(cards, tax, cat)
+    [page] = [p for p in moc.page_plan(snap, pointers=[]) if p.pillar == pillar]
+    [tail] = [g for g in page.groups if g.kind == "tail"]
+    return list(tail.items), moc.build_mocs(snap, pointers=[]).issues
+
+
+def test_a_pillar_with_no_heading_lists_its_cards_in_learning_order():
+    # A three-level pillar with no sections: every card is in no section. part_of and example_of put the whole and
+    # the general idea first; the map's own order (by id here) had them after.
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 6)}
+    cards["c1"].fm["relations"] = [{"type": "part_of", "target": "c4"}]
+    cards["c2"].fm["relations"] = [{"type": "example_of", "target": "c5"}]
+    order, issues = _tail_order(cards, tax, cat, "支柱P")
+    assert sorted(order) == ["c1", "c2", "c3", "c4", "c5"]
+    assert order.index("c4") < order.index("c1") and order.index("c5") < order.index("c2")
+    page = page_texts(moc.build_mocs(snapshot(cards, tax, cat), pointers=[]))["20_MOCs/平铺图/01支柱P--01.md"]
+    assert page.index("c4.md") < page.index("c1.md") and page.index("c5.md") < page.index("c2.md")
+    assert not [i for i in issues if i["code"] == "page_order_cycle"]
+
+
+def test_the_cards_in_no_section_of_a_sectioned_pillar_follow_their_relations():
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"],
+                                  "sections": [{"name": "分节一", "cards": ["c1", "c2"]}]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 7)}
+    cards["c3"].fm["relations"] = [{"type": "part_of", "target": "c6"}]
+    cards["c4"].fm["relations"] = [{"type": "example_of", "target": "c5"}]
+    order, _ = _tail_order(cards, tax, cat, "支柱P")
+    assert sorted(order) == ["c3", "c4", "c5", "c6"]
+    assert order.index("c6") < order.index("c3") and order.index("c5") < order.index("c4")
+
+
+def test_a_cycle_among_the_cards_in_no_section_keeps_every_card_and_is_one_issue():
+    # part_of both ways: not one of the four prerequisite edges, so no vault-wide cycle reports it already
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 5)}
+    cards["c1"].fm["relations"] = [{"type": "part_of", "target": "c2"}]
+    cards["c2"].fm["relations"] = [{"type": "part_of", "target": "c1"}]
+    cards["c3"].fm["relations"] = [{"type": "example_of", "target": "c4"}]
+    order, issues = _tail_order(cards, tax, cat, "支柱P")
+    assert sorted(order) == ["c1", "c2", "c3", "c4"]
+    assert order.index("c4") < order.index("c3")
+    [issue] = [i for i in issues if i["code"] == "page_order_cycle"]
+    assert (issue["moc"], issue["pillar"], issue.get("section")) == ("平铺图", "支柱P", None)
+    assert set(issue["card_ids"]) <= {"c1", "c2"}
+
+
+def test_a_prerequisite_cycle_beside_a_chain_is_reported_once():
+    # c2 and c3 depend on each other; c1 depends on c2 and c4..c6 on c1, all cards in no section: the cycle is the
+    # vault-wide learning_order_cycle only, the page does not report it again, and c2 still comes before c1
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 7)}
+    cards["c1"].fm["relations"] = [{"type": "depends_on", "target": "c2"}]
+    cards["c2"].fm["relations"] = [{"type": "depends_on", "target": "c3"}]
+    cards["c3"].fm["relations"] = [{"type": "depends_on", "target": "c2"}]
+    for i in (4, 5, 6):
+        cards["c%d" % i].fm["relations"] = [{"type": "depends_on", "target": "c1"}]
+    order, issues = _tail_order(cards, tax, cat, "支柱P")
+    assert sorted(order) == ["c%d" % i for i in range(1, 7)] and order.index("c2") < order.index("c1")
+    codes = [i["code"] for i in issues]
+    assert codes.count("learning_order_cycle") == 1 and "page_order_cycle" not in codes
+
+
 def test_stable_output_across_runs():
     cat = catalog({"attention": "Example Attention Map"})
     cards = {id(c) if False else "c%d" % i: make_card(
