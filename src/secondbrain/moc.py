@@ -27,10 +27,11 @@ Design notes relevant to consumers:
 * A MOC is rebuilt atomically: an ``affected_domains`` entry expands to every
   domain that shares that MOC (so editing a card of ``attention`` rebuilds the
   MOC also used by ``transformer``).
-* :func:`learning_order` (the review queue's order, and the order of a page
-  without sections) reads only ``depends_on`` / ``follows`` / ``required_by`` /
-  ``precedes``. Inside a section, and between the sections of a pillar, the
-  page order is :mod:`secondbrain.ordering`'s, which also reads part, example,
+* :func:`learning_order` (the review queue's order, and the map's order every
+  group of a page starts from) reads only ``depends_on`` / ``follows`` /
+  ``required_by`` / ``precedes``. On a pillar page the cards of each group (a
+  section, a topic, the cards in no section) and the sections themselves are
+  then in :mod:`secondbrain.ordering`'s order, which also reads part, example,
   step, test and derivation relations.
 * A sectioned pillar page of more than ``pagelines.FOLD_FROM`` items is an
   outline: breadcrumb, table of contents in learning order (representative
@@ -157,41 +158,8 @@ def prerequisite_cycles(cards):
     cycle depends on, is not in it. Each group is sorted by id; groups by their
     first id.
     """
-    adj = _prereq_edges(cards)
-    index, low, on_stack, stack, groups = {}, {}, set(), [], []
-    for root in sorted(c.id for c in cards):
-        if root in index:
-            continue
-        work = [(root, iter(sorted(adj.get(root, ()))))]
-        index[root] = low[root] = len(index)
-        stack.append(root)
-        on_stack.add(root)
-        while work:
-            node, children = work[-1]
-            child = next(children, None)
-            if child is not None:
-                if child not in index:
-                    index[child] = low[child] = len(index)
-                    stack.append(child)
-                    on_stack.add(child)
-                    work.append((child, iter(sorted(adj.get(child, ())))))
-                elif child in on_stack:
-                    low[node] = min(low[node], index[child])
-                continue
-            work.pop()
-            if work:
-                low[work[-1][0]] = min(low[work[-1][0]], low[node])
-            if low[node] == index[node]:
-                group = []
-                while True:
-                    member = stack.pop()
-                    on_stack.discard(member)
-                    group.append(member)
-                    if member == node:
-                        break
-                if len(group) > 1:
-                    groups.append(sorted(group))
-    return sorted(groups)
+    groups = ordering.strongly_connected([c.id for c in cards], _prereq_edges(cards))
+    return [group for group in groups if len(group) > 1]
 
 
 def cycle_issues(cards, moc_of=None):
@@ -463,12 +431,16 @@ def topic_groups(p, home_ids, topic_of):
 def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None):
     """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics,
     :func:`topic_groups`), then the members in no section. Section ids that are not members, or repeat, are issues and
-    are skipped. The cards of a section, of a topic and the members in no section (all of a three-level pillar's
-    cards) are each in learning order (:func:`secondbrain.ordering.order_cards` over ``cards``, ties by ``rank``); a
-    cycle among the members in no section is a ``page_order_cycle`` issue without a ``section``. The sections keep the
+    are skipped. The cards of a section, of a topic and the members in no section (all the cards of a three-level
+    pillar with no sections) are each in learning order (:func:`secondbrain.ordering.order_cards` over ``cards``:
+    relations, then level, then how many cards there build on each, then ``rank``); a cycle among the members in no
+    section is a ``page_order_cycle`` issue without a ``section`` (dropped later when its cards are all in a
+    vault-wide ``learning_order_cycle``, :func:`_drop_known_cycles`). The sections keep the
     taxonomy's order unless relations say strongly otherwise (:func:`secondbrain.ordering.check_order`; each move is
     appended to ``fixes``), the topics keep it. The pointers keep ``ptr_ids``' order. ``levels`` are the current card
-    levels `sb guide` wrote (missing: 3; `sb guide` levels only the cards under a heading)."""
+    levels `sb guide` wrote (missing: 3): `sb guide` asks a level only of the cards under a heading, but a card in no
+    section keeps one still current from when it stood under a heading, and it counts. :func:`page_plan` passes no
+    levels."""
     cards = cards or {}
     valid = set(home_ids) | set(ptr_ids)
     groups, placed = [], set()
@@ -635,7 +607,12 @@ def _drop_known_cycles(issues, cards_by_id):
 
 def page_plan(snapshot, *, pointers=None, domains=None):
     """What every generated map page lists: ``[PageSpec]`` for the maps of ``domains`` (all maps when ``None``), each
-    map's root page first. Pure: no file is read beyond the snapshot (pointers from the vault when not given)."""
+    map's root page first. Pure: no file is read beyond the snapshot (pointers from the vault when not given).
+
+    No card levels are read (every card counts as level 3), so where `sb guide` wrote levels the order of a group can
+    differ from the written page; the items, headings and lines are the same. Its readers count lines (`sb status`,
+    `sb regroup --scan`) or list the members for a regroup writer, who picks cards by content, and the regroup
+    packet's id is a hash of that list: reading the guide file here would change the id whenever a level changes."""
     catalog = snapshot.catalog if isinstance(snapshot.catalog, dict) else {}
     moc_to_domains = {}
     for slug, meta in (catalog.get("domains") or {}).items():
@@ -660,7 +637,7 @@ def _shape(snapshot, moc_title, moc_domains, pointers):
     """What :mod:`secondbrain.guide` writes its texts from, for one map: ``{map, domains, questions, groups,
     pillars: [{name, why, order, group, sections: [{name, why, cards}], members}]}``. ``sections`` are the headings
     of the pillar page: its taxonomy sections, or a four-level pillar's topics (:func:`topic_groups`, ``why`` empty);
-    none for a three-level pillar. ``members`` are the pillar's classified home cards and the cards pointers mount
+    none for a three-level pillar with no sections. ``members`` are the pillar's classified home cards and the cards pointers mount
     on it. Pure."""
     tax = _taxonomy_structure(snapshot.taxonomies.get(moc_title), moc_title, [])
     doms = set(moc_domains)

@@ -770,7 +770,8 @@ def test_levels_order_the_cards_of_a_topic_on_the_example_vault(vault):
 
 
 def test_levels_are_asked_only_for_the_cards_a_page_orders_by_them(tmp_path):
-    # the cards in no section and a three-level pillar's cards are listed in the map's order: no level is asked
+    # the cards in no section and the cards of a three-level pillar with no sections are ordered without being asked
+    # a level (relations, then a level they kept, else 3, then how many cards build on them): no level is asked
     root, ids = split_vault(tmp_path, loose=3)
     rows = {r['pillar']: r for r in guide.scan(read_snapshot(root)) if r['target'] == 'pillar'}
     assert sorted(rows['大支柱']['level_ids']) == sorted(c for sec in ids.values() for c in sec)

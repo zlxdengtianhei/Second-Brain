@@ -66,6 +66,36 @@ def test_a_cycle_keeps_every_card_and_is_reported():
     assert issue["code"] == "page_order_cycle" and issue["card_ids"] == ["c1"]
 
 
+def _cycle_beside_a_chain(rel_3_to_2):
+    """c1 depends on c2, c2 on c3, c3 ``rel_3_to_2`` c2 (c2 and c3 make a cycle), c4, c5 and c6 depend on c1; each
+    relation is also stored the other way round, as `sb` writes it."""
+    back = {"depends_on": "required_by", "part_of": "has_part"}
+    return cards(card(1, [("depends_on", 2), ("required_by", 4), ("required_by", 5), ("required_by", 6)]),
+                 card(2, [("depends_on", 3), ("required_by", 1), (back[rel_3_to_2], 3)]),
+                 card(3, [(rel_3_to_2, 2), ("required_by", 2)]),
+                 card(4, [("depends_on", 1)]), card(5, [("depends_on", 1)]), card(6, [("depends_on", 1)]))
+
+
+def test_a_cycle_is_broken_inside_it_and_keeps_the_order_of_the_cards_outside_it():
+    # c1 has more cards after it than any card of the cycle, but it waits for c2 and is in no cycle: the cycle is
+    # broken first, inside it, and only the card placed before its predecessor is named
+    cs = _cycle_beside_a_chain("part_of")
+    ids = ["c1", "c2", "c3", "c4", "c5", "c6"]
+    order, issues = ordering.order_cards(ids, cs, rank={c: i for i, c in enumerate(ids)})
+    assert sorted(order) == ids
+    assert order.index("c2") < order.index("c1") < min(order.index(c) for c in ("c4", "c5", "c6"))
+    [issue] = issues
+    assert issue["code"] == "page_order_cycle" and "c1" not in issue["card_ids"]
+    assert set(issue["card_ids"]) <= {"c2", "c3"}
+
+
+def test_strongly_connected_groups_in_one_place():
+    after = {"a": {"b"}, "b": {"a", "c"}, "c": {"d"}, "d": {"c"}, "e": {"a"}}
+    assert ordering.strongly_connected(["a", "b", "c", "d", "e"], after) == [["a", "b"], ["c", "d"], ["e"]]
+    cs = _cycle_beside_a_chain("depends_on")
+    assert moc.prerequisite_cycles(list(cs.values())) == [["c2", "c3"]]
+
+
 def test_check_order_moves_a_section_behind_its_prerequisite_and_says_so():
     # A holds what two cards of B build on, and nothing of A builds on B: B moves behind A. One relation from C to
     # A is not strong enough to move anything; B and C point at each other, which constrains nothing.

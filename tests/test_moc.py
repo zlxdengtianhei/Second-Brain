@@ -424,6 +424,24 @@ def test_a_cycle_among_the_cards_in_no_section_keeps_every_card_and_is_one_issue
     assert set(issue["card_ids"]) <= {"c1", "c2"}
 
 
+def test_a_prerequisite_cycle_beside_a_chain_is_reported_once():
+    # c2 and c3 depend on each other; c1 depends on c2 and c4..c6 on c1, all cards in no section: the cycle is the
+    # vault-wide learning_order_cycle only, the page does not report it again, and c2 still comes before c1
+    cat = catalog({"flat": "平铺图"})
+    tax = {"平铺图": {"title": "平铺图", "narrative": "n",
+                     "pillars": [{"name": "支柱P", "order": 1, "why": "w", "topics": ["支柱P"]}]}}
+    cards = {"c%d" % i: make_card(i, "flat", "支柱P", "支柱P") for i in range(1, 7)}
+    cards["c1"].fm["relations"] = [{"type": "depends_on", "target": "c2"}]
+    cards["c2"].fm["relations"] = [{"type": "depends_on", "target": "c3"}]
+    cards["c3"].fm["relations"] = [{"type": "depends_on", "target": "c2"}]
+    for i in (4, 5, 6):
+        cards["c%d" % i].fm["relations"] = [{"type": "depends_on", "target": "c1"}]
+    order, issues = _tail_order(cards, tax, cat, "支柱P")
+    assert sorted(order) == ["c%d" % i for i in range(1, 7)] and order.index("c2") < order.index("c1")
+    codes = [i["code"] for i in issues]
+    assert codes.count("learning_order_cycle") == 1 and "page_order_cycle" not in codes
+
+
 def test_stable_output_across_runs():
     cat = catalog({"attention": "Example Attention Map"})
     cards = {id(c) if False else "c%d" % i: make_card(
