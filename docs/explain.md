@@ -52,8 +52,8 @@ cards it depends on, is a part of, is an example or a step of, tests or is deriv
 the card's level (`sb guide`; a card with none counts as 3) comes first, then the card more cards of the same run
 build on, then the order the map had. Where relations make a cycle, it is broken inside the cycle, at a cycle no
 other card left leads into, so a card outside it still comes after what it builds on; the page reports a
-`page_order_cycle` (without a section for the cards in no section) unless the cycle's cards all make one of the
-learning-order cycles `sb status` already counts. `sb status` and `sb regroup` count a page's lines without the
+`page_order_cycle` (without a section for the cards in no section) naming the cards placed first, unless those
+cards all belong to learning-order cycles `sb status` already counts. `sb status` and `sb regroup` count a page's lines without the
 levels (every card as 3), so their order of a group can differ from the written page's. Sections keep the taxonomy's order, except
 that a section that two or more relations say builds on a later one (and none the other way) moves behind it on
 the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. The review queue's order
