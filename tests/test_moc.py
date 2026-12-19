@@ -425,13 +425,17 @@ def test_a_cycle_among_the_cards_in_no_section_keeps_every_card_and_is_one_issue
 
 
 
-def _three_pillars(rels):
+def _three_pillars(rels, groups=None):
     """A map of three pillars (支柱一, 二, 三 in that order) of two cards each, c1-c2, c3-c4, c5-c6, and ``rels``
-    (``{card: [(type, target)]}``)."""
+    (``{card: [(type, target)]}``); ``groups``: ``[(group, [pillar, ...])]`` in their order, else no groups."""
     cat = catalog({"three": "三柱图"})
     names = ["支柱一", "支柱二", "支柱三"]
     tax = {"三柱图": {"title": "三柱图", "narrative": "n",
                     "pillars": [{"name": n, "order": i, "why": "w", "topics": [n]} for i, n in enumerate(names, 1)]}}
+    if groups:
+        tax["三柱图"]["groups"] = [{"name": g, "why": "w", "order": i} for i, (g, _) in enumerate(groups, 1)]
+        for p in tax["三柱图"]["pillars"]:
+            p["group"] = next((g for g, ps in groups if p["name"] in ps), None)
     cards = {"c%d" % i: make_card(i, "three", names[(i - 1) // 2], names[(i - 1) // 2]) for i in range(1, 7)}
     for cid, rs in rels.items():
         cards[cid].fm["relations"] = [{"type": t, "target": tgt} for t, tgt in rs]
@@ -448,10 +452,34 @@ def test_a_pillar_listed_before_its_prerequisite_pillar_is_reported_and_the_map_
     assert len(found) == 1
     [issue] = found
     assert (issue["moc"], issue["pillar"], issue["before"]) == ("三柱图", "支柱一", ["支柱二"])
-    assert "'支柱二' (2)" in issue["detail"] and "taxonomy" in issue["detail"]
+    assert "'支柱二' (2)" in issue["detail"] and "change the pillars' order" in issue["detail"]
+    assert "group" not in issue["detail"]
     root = page_texts(proj)["20_MOCs/三柱图.md"]
     assert root.index("01支柱一--01.md") < root.index("02支柱二--01.md") < root.index("03支柱三--01.md")
     assert "20_MOCs/三柱图/01支柱一--01.md" in proj.files
+
+
+
+def test_on_a_grouped_map_page_a_pillar_order_issue_says_which_order_to_change():
+    # Both cards of 支柱三 build on 支柱二 (two relations, none back). The page lists 乙组 (支柱三) before 甲组 (支柱一,
+    # 支柱二): 支柱三 comes too early across groups, and changing the pillars' order would not move it. Inside one group
+    # (甲组 holding all three) the pillars' order is what to change.
+    rels = {"c5": [("depends_on", "c3")], "c6": [("depends_on", "c4")]}
+    across = _three_pillars(rels, groups=[("乙组", ["支柱三"]), ("甲组", ["支柱一", "支柱二"])])
+    [issue] = [i for i in moc.build_mocs(across, pointers=[]).issues if i["code"] == "pillar_order"]
+    assert (issue["pillar"], issue["before"]) == ("支柱三", ["支柱二"])
+    assert "'支柱二' stands in another group" in issue["detail"]
+    assert "change the groups' order, or a pillar's group" in issue["detail"]
+    assert "change the pillars' order" not in issue["detail"]
+    # with the groups the other way round the page lists 支柱二 first: nothing to report
+    fixed = _three_pillars(rels, groups=[("甲组", ["支柱一", "支柱二"]), ("乙组", ["支柱三"])])
+    assert not [i for i in moc.build_mocs(fixed, pointers=[]).issues if i["code"] == "pillar_order"]
+    # inside one group: 支柱一 builds on 支柱二, both in 甲组
+    inside = _three_pillars({"c1": [("depends_on", "c3")], "c2": [("depends_on", "c4")]},
+                            groups=[("甲组", ["支柱一", "支柱二", "支柱三"])])
+    [issue] = [i for i in moc.build_mocs(inside, pointers=[]).issues if i["code"] == "pillar_order"]
+    assert (issue["pillar"], issue["before"]) == ("支柱一", ["支柱二"])
+    assert "change the pillars' order" in issue["detail"] and "another group" not in issue["detail"]
 
 
 def test_pillars_in_order_or_pointing_both_ways_are_not_reported():

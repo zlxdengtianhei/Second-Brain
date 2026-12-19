@@ -599,20 +599,28 @@ def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
             "buckets": buckets, "missing": missing, "invalid": invalid, "root_rel": root_rel, "pages": pages}
 
 
-
 def _report_pillar_order(tax, buckets, cards, moc_title, issues):
     """A ``pillar_order`` issue for each pillar the map page lists before a pillar that two or more relations between
-    their cards, none the other way, say comes first (``buckets``: pillar name -> its cards). Pillars with relations
-    both ways constrain nothing. Nothing moves: the owner changes the pillars' ``order`` in the taxonomy file."""
+    their cards, none the other way, say comes first (``buckets``: pillar name -> its cards), in the order the page
+    lists them: group by group, then the pillars in no group (:func:`_map_groups`). Pillars with relations both ways
+    constrain nothing. Nothing moves; the detail says what the owner changes in the taxonomy file: the pillars'
+    ``order`` when both stand in one group (or both in none), else the groups' ``order`` or a pillar's ``group``."""
     listed = [name for g in _map_groups(tax, 0) for name in g.items]
+    group_of = {p.name: p.group for p in tax.pillars}
     members = [(name, [c.id for c in buckets.get(name, ())]) for name in listed]
     constraints = ordering.section_constraints(members, cards)
     for name, firsts in ordering.broken(listed, constraints):
+        apart = [a for a, _ in firsts if group_of.get(a) != group_of.get(name)]
+        if apart:
+            how = ("the map lists its pillars group by group, and %s stands in another group: change the groups' "
+                   "order, or a pillar's group, in the taxonomy file" % ", ".join(map(repr, apart)))
+        else:
+            how = ("the pillar pages are numbered in the taxonomy's order, so the map keeps it: change the pillars' "
+                   "order in the taxonomy file")
         issues.append({"code": "pillar_order", "moc": moc_title, "pillar": name, "before": [a for a, _ in firsts],
                        "detail": "listed before %s, which relations between their cards say come first (none the "
-                                 "other way); the pillar pages are numbered in the taxonomy's order, so the map "
-                                 "keeps it: change the pillars' order in the taxonomy file and run sb refresh"
-                                 % ", ".join("%r (%d)" % (a, n) for a, n in firsts)})
+                                 "other way); %s, and run sb refresh"
+                                 % (", ".join("%r (%d)" % (a, n) for a, n in firsts), how)})
 
 
 def _drop_known_cycles(issues, cards_by_id):
