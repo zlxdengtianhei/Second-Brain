@@ -509,7 +509,10 @@ _ISSUE_WHERE = ("moc", "domain", "pillar", "group", "section", "card")
 def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
     """What the pages of one map list, before any of it is rendered: the cards in learning order, the taxonomy, the
     pointers by pillar, the unclassified and invalid cards, and the :class:`~secondbrain.pagelines.PageSpec` of every
-    page (root page first, then pillar pages by order, then residual pages)."""
+    page (root page first, then pillar pages by order, then residual pages). The pillars keep the taxonomy's order;
+    one that the relations between the pillars' cards say strongly comes after a pillar listed later (the rule
+    the sections of a pillar page follow, :func:`secondbrain.ordering.broken`) is a ``pillar_order`` issue, not a
+    move: a pillar page's file name carries its number."""
     from . import membership
     domain_set = set(moc_domains)
     all_members = [m for d in moc_domains for m in membership.members(snapshot, pointers, domain=d)]
@@ -589,10 +592,27 @@ def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
         for i, part in enumerate(parts, 1):
             pages.append(PageSpec("residual", moc_title, prefix + _pillar_filename(0, L["residual"], i), doms, None,
                                   tuple(part), i, len(parts)))
+    _report_pillar_order(tax, buckets, member_cards_by_id, moc_title, issues)
     _drop_known_cycles(issues, member_cards_by_id)
     return {"cards": cards, "order_rank": order_rank, "home_ids": home_ids, "order_fixes": order_fixes,
             "pointer_member_ids": pointer_member_ids, "tax": tax, "here_pointers": here_pointers,
             "buckets": buckets, "missing": missing, "invalid": invalid, "root_rel": root_rel, "pages": pages}
+
+
+
+def _report_pillar_order(tax, buckets, cards, moc_title, issues):
+    """A ``pillar_order`` issue for each pillar the map page lists before a pillar that two or more relations between
+    their cards, none the other way, say comes first (``buckets``: pillar name -> its cards). Pillars with relations
+    both ways constrain nothing. Nothing moves: the owner changes the pillars' ``order`` in the taxonomy file."""
+    listed = [name for g in _map_groups(tax, 0) for name in g.items]
+    members = [(name, [c.id for c in buckets.get(name, ())]) for name in listed]
+    constraints = ordering.section_constraints(members, cards)
+    for name, firsts in ordering.broken(listed, constraints):
+        issues.append({"code": "pillar_order", "moc": moc_title, "pillar": name, "before": [a for a, _ in firsts],
+                       "detail": "listed before %s, which relations between their cards say come first (none the "
+                                 "other way); the pillar pages are numbered in the taxonomy's order, so the map "
+                                 "keeps it: change the pillars' order in the taxonomy file and run sb refresh"
+                                 % ", ".join("%r (%d)" % (a, n) for a, n in firsts)})
 
 
 def _drop_known_cycles(issues, cards_by_id):

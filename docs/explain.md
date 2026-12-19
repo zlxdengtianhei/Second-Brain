@@ -56,7 +56,11 @@ other card left leads into, so a card outside it still comes after what it build
 cards all belong to learning-order cycles `sb status` already counts. `sb status` and `sb regroup` count a page's lines without the
 levels (every card as 3), so their order of a group can differ from the written page's. Sections keep the taxonomy's order, except
 that a section that two or more relations say builds on a later one (and none the other way) moves behind it on
-the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. The review queue's order
+the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. A map page's pillars are
+checked by the same rule but not moved, since a pillar page's file name carries its number: a pillar listed before
+one that two or more relations between their cards (none the other way) say comes first is a `pillar_order` issue
+(`sb refresh` lists it, `sb status` counts it under `map_issues`); to follow it, change the pillars' `order` in the
+taxonomy file. The review queue's order
 and the learning-order cycles `sb status` counts still read only `depends_on`, `follows`, `required_by` and
 `precedes`.
 

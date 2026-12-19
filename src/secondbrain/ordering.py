@@ -26,6 +26,9 @@ BEFORE = {
 }
 #: The level of a card no level is known for (levels run from 1, first steps, to 5, advanced).
 DEFAULT_LEVEL = 3
+#: How many relations, all pointing one way between two sections (or two pillars), make their order a strong
+#: constraint (:func:`check_order`, :func:`broken`).
+STRONG = 2
 
 
 def _relations(card):
@@ -174,7 +177,7 @@ def section_constraints(sections, cards) -> list[tuple[str, str, int]]:
     return out
 
 
-def check_order(order, constraints, *, strong=2) -> tuple[list, list]:
+def check_order(order, constraints, *, strong=STRONG) -> tuple[list, list]:
     """``order`` (section or pillar names, as the map has them) kept wherever it keeps the strong constraints, and
     the program fixes made: ``(order, fixes)``. A constraint ``(first, later, n)`` is strong when ``n >= strong``.
 
@@ -212,6 +215,21 @@ def check_order(order, constraints, *, strong=2) -> tuple[list, list]:
     fixes = [f'{b!r} moved after {a!r}: {n} relation(s) say {a!r} comes first, none the other way'
              for a, b, n in hard if pos[b] < pos[a] and out.index(b) > out.index(a)]
     return out, fixes
+
+
+
+def broken(order, constraints, *, strong=STRONG) -> list[tuple[str, list[tuple[str, int]]]]:
+    """The strong constraints ``order`` breaks, by the name listed too early: ``[(name, [(first, n), ...])]`` in
+    ``order``'s order, where each ``first`` is listed after ``name`` although ``n >= strong`` relations, none the
+    other way, say it comes first (``constraints`` as :func:`section_constraints` gives them). Empty when ``order``
+    keeps them all. What a page reports where moving a name would rename files: the pillars of a map page
+    (:func:`secondbrain.moc._plan_moc`)."""
+    pos = {n: i for i, n in enumerate(dict.fromkeys(order))}
+    early: dict = {}
+    for a, b, n in constraints:
+        if n >= strong and a in pos and b in pos and pos[b] < pos[a]:
+            early.setdefault(b, []).append((a, n))
+    return [(name, early[name]) for name in pos if name in early]
 
 
 def pointed_at(cards) -> Counter:

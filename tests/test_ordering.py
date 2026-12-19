@@ -112,6 +112,23 @@ def test_check_order_moves_a_section_behind_its_prerequisite_and_says_so():
     assert ordering.check_order(["C", "A", "B"], constraints)[0] == ["C", "A", "B"]  # one relation: weak
 
 
+def test_broken_names_the_strong_constraints_an_order_breaks_without_moving_anything():
+    # The same constraints as above: B listed before A breaks the strong one; C before A breaks only a weak one; B
+    # and C constrain nothing; a name that is not in the order is passed over.
+    cs = cards(card(1), card(2), card(3, [("depends_on", 1)]), card(4, [("depends_on", 2)]),
+               card(5, [("depends_on", 1)]), card(6, [("depends_on", 3)]), card(3 + 4, [("depends_on", 6)]))
+    constraints = ordering.section_constraints([("B", ["c3", "c4", "c7"]), ("A", ["c1", "c2"]),
+                                                ("C", ["c5", "c6"])], cs)
+    assert ordering.broken(["B", "A", "C"], constraints) == [("B", [("A", 2)])]
+    assert ordering.broken(["C", "A", "B"], constraints) == []
+    assert ordering.broken(["A", "B", "C"], constraints) == []
+    assert ordering.broken(["B", "C"], constraints) == []
+    assert ordering.broken(["C", "A", "B"], constraints, strong=1) == [("C", [("A", 1)])]
+    # one name listed before two of its prerequisites: one entry, both named, in the order of the constraints
+    two = [("X", "Z", 3), ("Y", "Z", 2)]
+    assert ordering.broken(["Z", "X", "Y"], two) == [("Z", [("X", 3), ("Y", 2)])]
+
+
 def test_representatives_are_the_most_pointed_at_then_first_in_order():
     cs = cards(card(1), card(2), card(3), card(4), card(5, [("depends_on", 3), ("similar_to", 3)]),
                card(6, [("example_of", 4)]))

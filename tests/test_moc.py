@@ -424,6 +424,44 @@ def test_a_cycle_among_the_cards_in_no_section_keeps_every_card_and_is_one_issue
     assert set(issue["card_ids"]) <= {"c1", "c2"}
 
 
+
+def _three_pillars(rels):
+    """A map of three pillars (支柱一, 二, 三 in that order) of two cards each, c1-c2, c3-c4, c5-c6, and ``rels``
+    (``{card: [(type, target)]}``)."""
+    cat = catalog({"three": "三柱图"})
+    names = ["支柱一", "支柱二", "支柱三"]
+    tax = {"三柱图": {"title": "三柱图", "narrative": "n",
+                    "pillars": [{"name": n, "order": i, "why": "w", "topics": [n]} for i, n in enumerate(names, 1)]}}
+    cards = {"c%d" % i: make_card(i, "three", names[(i - 1) // 2], names[(i - 1) // 2]) for i in range(1, 7)}
+    for cid, rs in rels.items():
+        cards[cid].fm["relations"] = [{"type": t, "target": tgt} for t, tgt in rs]
+    return snapshot(cards, tax, cat)
+
+
+def test_a_pillar_listed_before_its_prerequisite_pillar_is_reported_and_the_map_keeps_its_order():
+    # Both cards of 支柱一 build on 支柱二 (two relations, none back): 支柱一 is listed too early. 支柱二 and 支柱三
+    # point at each other, and one 支柱三 card builds on 支柱一 (one relation): neither is reported.
+    snap = _three_pillars({"c1": [("depends_on", "c3")], "c2": [("part_of", "c4")],
+                           "c3": [("depends_on", "c5")], "c6": [("depends_on", "c4"), ("example_of", "c1")]})
+    proj = moc.build_mocs(snap, pointers=[])
+    found = [i for i in proj.issues if i["code"] == "pillar_order"]
+    assert len(found) == 1
+    [issue] = found
+    assert (issue["moc"], issue["pillar"], issue["before"]) == ("三柱图", "支柱一", ["支柱二"])
+    assert "'支柱二' (2)" in issue["detail"] and "taxonomy" in issue["detail"]
+    root = page_texts(proj)["20_MOCs/三柱图.md"]
+    assert root.index("01支柱一--01.md") < root.index("02支柱二--01.md") < root.index("03支柱三--01.md")
+    assert "20_MOCs/三柱图/01支柱一--01.md" in proj.files
+
+
+def test_pillars_in_order_or_pointing_both_ways_are_not_reported():
+    # 支柱二 builds on 支柱一 (in order); 支柱二 and 支柱三 point at each other twice each way
+    snap = _three_pillars({"c3": [("depends_on", "c1"), ("depends_on", "c5")],
+                           "c4": [("depends_on", "c2"), ("depends_on", "c6")],
+                           "c5": [("part_of", "c3")], "c6": [("part_of", "c4")]})
+    assert not [i for i in moc.build_mocs(snap, pointers=[]).issues if i["code"] == "pillar_order"]
+
+
 def test_a_prerequisite_cycle_beside_a_chain_is_reported_once():
     # c2 and c3 depend on each other; c1 depends on c2 and c4..c6 on c1, all cards in no section: the cycle is the
     # vault-wide learning_order_cycle only, the page does not report it again, and c2 still comes before c1
