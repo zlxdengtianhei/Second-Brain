@@ -59,9 +59,11 @@ that a section that two or more relations say builds on a later one (and none th
 the page; `sb refresh` lists each move under `section_order_fixes` of the map's metrics. A map page's pillars are
 checked by the same rule but not moved, since a pillar page's file name carries its number: a pillar listed before
 one that two or more relations between their cards (none the other way) say comes first is a `pillar_order` issue
-(`sb refresh` lists it, `sb status` counts it under `map_issues`). A grouped map page lists its pillars group by
-group, so the issue says what to change in the taxonomy file: the pillars' `order` when both stand in one group (or
-both in none), else the groups' `order` or a pillar's `group`. The review queue's order
+(`sb refresh` lists it, `sb status` counts it under `map_issues`). A map page lists its groups by their `order`,
+the pillars of each group by theirs, then the pillars in no group by theirs, so the issue says, for each pillar
+that should come first, what to change in the taxonomy file: the pillars' `order` for one in the same group (or
+with both in no group), the groups' `order` or a pillar's `group` for one in another group, a pillar's `group`
+for one in no group. The review queue's order
 and the learning-order cycles `sb status` counts still read only `depends_on`, `follows`, `required_by` and
 `precedes`.
 
