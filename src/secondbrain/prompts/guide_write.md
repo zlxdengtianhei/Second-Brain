@@ -28,17 +28,27 @@ from a split, why its sections stand together and how it differs from its siblin
   a reader would most likely take this pillar for, usually those with the most `links` (the page shows them by
   their number). A sibling in `must_name` comes from the same split and names this pillar already: name it back.
   When the map has no siblings, `not_to` is `[]` and `not` says what the map leaves to other domains.
-- `summary`: two or three sentences a reader reads before the table of contents: what the pillar is about as a
-  whole, and in what order its sections build on each other (first … then … finally …). Follow the order of the
-  sections as the packet lists them.
-- `levels`: one row per card in `level_ids` (the cards under the page's headings), `{"id": "<card id>",
+- `summary` (with `order`): two or three sentences a reader reads before the table of contents: what the pillar is
+  about as a whole, and in what order a reader goes through it (first … then … finally …): its sections in the order
+  the packet lists them, or, on a page with no sections, the cards in your `order`. The page shows the cards under the
+  summary in `order`, so the two must say the same thing.
+- `order`: every id of `order_ids` exactly once, the card to read first first. The page keeps each card under its
+  section and the sections in the packet's order, so on a page with sections only the order of the cards within each
+  section counts. Put a card after the cards it builds on: for `depends_on`, `follows`, `step_of`, `example_of`,
+  `specializes`, `tests`, `derived_from` (and their reverses) the page moves a card listed before what it builds on
+  anyway. A part-whole
+  relation (`part_of`, `has_part`) does not decide by itself: an overview that the rest of the page elaborates goes
+  before its parts; a comparison, choice or summary of several cards goes after the cards it compares. Use the titles
+  and essences for the rest: a definition or the problem a pillar answers first, details, variants and tuning later.
+- `levels`: one row per card in `level_ids` (cards under the page's headings that have no current level),
+  `{"id": "<card id>",
   "level": 1-5}`: how far into the subject the card stands, judged from its title and essence and its relations. 1 = a first step (a definition, an overview
   card the rest builds on), 3 = an ordinary card of the subject, 5 = an advanced or specialised detail (an edge
   case, an optimisation, a comparison of variants). The level only orders cards no relation orders, so most cards
   are 2-4; use 1 and 5 for the clear cases.
 
-Answer: `{"not": "…", "not_to": ["…"], "summary": "…", "levels": [{"id": "…", "level": 2}]}` with only the fields
-of the items in `write` (`scope` is `not` with `not_to`).
+Answer: `{"not": "…", "not_to": ["…"], "summary": "…", "order": ["…"], "levels": [{"id": "…", "level": 2}]}` with
+only the fields of the items in `write` (`scope` is `not` with `not_to`; `summary` is `summary` with `order`).
 
 ### `target: map`
 

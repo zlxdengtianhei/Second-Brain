@@ -47,10 +47,15 @@ of a section, topic or group leaves out the characters a heading link cannot car
 space), and the table of contents links to it by those same words.
 
 Inside a section, inside a topic of a four-level pillar, and among the cards in no section (all the cards of a
-three-level pillar with no sections), the cards are in learning order (`secondbrain.ordering`): a card comes after the
-cards it depends on, is a part of, is an example or a step of, tests or is derived from; where no relation decides,
-the card's level (`sb guide`; a card with none counts as 3) comes first, then the card more cards of the same run
-build on, then the order the map had. Where relations make a cycle, it is broken inside the cycle, at a cycle no
+three-level pillar with no sections), the cards are in learning order (`secondbrain.ordering`). Where `sb guide` wrote
+the pillar's reading order with its summary, the cards follow it, so the summary's "first … then … finally …" and the
+list under it say the same thing; only a card it lists before one it depends on, is an example or a step of, tests
+or is derived from is moved after that card, and the move is listed in `section_order_fixes`. Part and whole
+(`part_of`, `has_part`) are left to the reading order: a whole is sometimes the overview read first and sometimes the
+comparison of its parts read last (of 13 such pairs on a real map, readers judging blind put 7 whole-first). Until a
+pillar has a reading order, a card comes after the cards it depends on, is a part of, is an example or a step of,
+tests or is derived from; where no relation decides, the card's level (`sb guide`; a card with none counts as 3)
+comes first, then the card more cards of the same run build on, then the order the map had. Where relations make a cycle, it is broken inside the cycle, at a cycle no
 other card left leads into, so a card outside it still comes after what it builds on; the page reports a
 `page_order_cycle` (without a section for the cards in no section) naming the cards placed first, unless those
 cards all belong to learning-order cycles `sb status` already counts. `sb status` and `sb regroup` count a page's lines without the
@@ -195,12 +200,15 @@ written from, so only texts that no longer match are written again:
   second one written is told that the first names it and must name it back (more than two only when more siblings of
   the split name it). A scope written to the earlier, wider limits is out of date (`sb guide --scan`: reason
   `limits`) and off the page until written again.
-- **per card**: its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a
-  four-level pillar's topic) where no relation does (until a card has one it counts as 3). Only the cards under a
-  heading are asked one: the cards in no section and those of a three-level pillar with no sections are ordered by
-  their relations, then by a level still current from when they stood under a heading, then as above. The
-  writer of a pillar's texts gets its headings: its sections, or its topics, in page order; a new order of them
-  makes the summary out of date.
+- **per pillar, with the summary**: its reading order (`order`), every card once, first to read first. The page lists
+  each section's cards, and the cards in no section, in it (relations of `ordering.AFTER_READING_ORDER` still win:
+  every order relation but part and whole). A summary
+  written without one, or whose order misses a card the pillar has now, is out of date (`sb guide --scan`: reason
+  `order`) and off the page until written again.
+- **per card**: its level, 1 (first steps) to 5 (advanced), asked of the cards under a heading; it orders the cards of
+  a pillar whose summary has no reading order yet (until a card has one it counts as 3). The writer of a pillar's
+  texts gets its headings: its sections, or its topics, in page order; a new order of them makes the summary out of
+  date.
 - **per map**: a paragraph on how the map is organised. It is written and kept; it is on the map page only with
   `[maps] organisation_paragraph` (off by default).
 - **per map on HOME**: one line on what it covers and how it differs from the maps near it, after its count. The
@@ -236,7 +244,8 @@ sb guide --pillar <p> --all --apply   # write that pillar's texts again, current
 
 One job per pillar (its sections, its cards' titles and first sentences, the order relations between them, its
 siblings), one per map, one for HOME. The program checks each answer (lengths, `not_to` names sibling pillars of the
-same map, a split sibling that names this pillar is named back, every card levelled once from 1 to 5, no card id and
+same map, a split sibling that names this pillar is named back, every card levelled once from 1 to 5, every card of the
+pillar once in its reading order, no card id and
 no link in the texts, one HOME line per map). A reviewer of another model family judges each item; a revised item goes
 back to the writer while `[review] max_repair_rounds` last, and one still revised is kept off the pages and listed
 (`sb status` → `guide.unresolved`; `sb guide --all --apply` tries it again). Each job writes its texts, the guide file

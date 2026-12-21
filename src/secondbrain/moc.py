@@ -428,7 +428,8 @@ def topic_groups(p, home_ids, topic_of):
     return [(t, tuple(c for c in home_ids if topic_of.get(c) == t)) for t in dict.fromkeys(p.topics)]
 
 
-def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None):
+def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, cards=None, fixes=None, levels=None,
+                   order=None):
     """The groups of pillar ``p``'s page: pointers, then its sections (or a four-level pillar's topics,
     :func:`topic_groups`), then the members in no section. Section ids that are not members, or repeat, are issues and
     are skipped. The cards of a section, of a topic and the members in no section (all the cards of a three-level
@@ -437,11 +438,30 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
     section is a ``page_order_cycle`` issue without a ``section`` (dropped later when its cards are all in a
     vault-wide ``learning_order_cycle``, :func:`_drop_known_cycles`). The sections keep the
     taxonomy's order unless relations say strongly otherwise (:func:`secondbrain.ordering.check_order`; each move is
-    appended to ``fixes``), the topics keep it. The pointers keep ``ptr_ids``' order. ``levels`` are the current card
-    levels `sb guide` wrote (missing: 3): `sb guide` asks a level only of the cards under a heading, but a card in no
-    section keeps one still current from when it stood under a heading, and it counts. :func:`page_plan` passes no
-    levels."""
+    appended to ``fixes``), the topics keep it. The pointers keep ``ptr_ids``' order. ``order`` is the pillar's
+    reading order `sb guide` wrote with its summary (:func:`secondbrain.guide.order_covers`): where it is given, each
+    run of cards follows it, moved only where a relation of :data:`secondbrain.ordering.AFTER_READING_ORDER` says a
+    card builds on one listed after it (each such move is appended to ``fixes``; part and whole are the order's to
+    place), and the levels are not read. Else ``levels`` are the current card levels `sb guide`
+    wrote (missing: 3): `sb guide` asks a level only of the cards under a heading, but a card in no section keeps one
+    still current from when it stood under a heading, and it counts. :func:`page_plan` passes neither."""
     cards = cards or {}
+    place = {cid: i for i, cid in enumerate(order or ())}
+
+    def run_order(ids, where):
+        if not place:
+            return ordering.order_cards(ids, cards, levels=levels, rank=rank)
+        late, kinds = len(place), ordering.AFTER_READING_ORDER
+        out, cycles = ordering.order_cards(ids, cards, levels={c: place.get(c, late) for c in ids}, rank=rank,
+                                           kinds=kinds)
+        if fixes is not None:
+            for first, laters in sorted(ordering.edges(ids, cards, kinds).items()):
+                for later in sorted(laters):
+                    if place.get(later, late) < place.get(first, late):
+                        fixes.append({"moc": moc_title, "pillar": p.name, **({"section": where} if where else {}),
+                                      "fix": f"{later} listed after {first}, which it builds on (the reading order "
+                                             "had it before)"})
+        return out, cycles
     valid = set(home_ids) | set(ptr_ids)
     groups, placed = [], set()
     if p.sections:
@@ -462,7 +482,7 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
                 else:
                     placed.add(cid)
                     ids.append(cid)
-            ids, cycles = ordering.order_cards(ids, cards, levels=levels, rank=rank)
+            ids, cycles = run_order(ids, s["name"])
             for issue in cycles:
                 issues.append({**issue, "moc": moc_title, "pillar": p.name, "section": s["name"]})
             groups.append(Group(s["name"], tuple(ids), "section", s["why"]))
@@ -476,12 +496,12 @@ def _pillar_groups(p, home_ids, ptr_ids, rank, topic_of, moc_title, issues, card
     elif not p.flat:
         for t, ids in topic_groups(p, home_ids, topic_of):
             placed.update(ids)
-            ids, cycles = ordering.order_cards(ids, cards, levels=levels, rank=rank)
+            ids, cycles = run_order(ids, t)
             for issue in cycles:
                 issues.append({**issue, "moc": moc_title, "pillar": p.name, "section": t})
             groups.append(Group(t, tuple(ids), "topic"))
     pointers = tuple(c for c in ptr_ids if c not in placed)
-    tail, cycles = ordering.order_cards([c for c in home_ids if c not in placed], cards, levels=levels, rank=rank)
+    tail, cycles = run_order([c for c in home_ids if c not in placed], None)
     for issue in cycles:
         issues.append({**issue, "moc": moc_title, "pillar": p.name})
     out = ([Group(None, pointers, "pointers")] if pointers else []) + groups
@@ -506,13 +526,14 @@ def _map_groups(tax, residual_total):
 _ISSUE_WHERE = ("moc", "domain", "pillar", "group", "section", "card")
 
 
-def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
+def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None, orders=None):
     """What the pages of one map list, before any of it is rendered: the cards in learning order, the taxonomy, the
     pointers by pillar, the unclassified and invalid cards, and the :class:`~secondbrain.pagelines.PageSpec` of every
     page (root page first, then pillar pages by order, then residual pages). The pillars keep the taxonomy's order;
     one that the relations between the pillars' cards say strongly comes after a pillar listed later (the rule
     the sections of a pillar page follow, :func:`secondbrain.ordering.broken`) is a ``pillar_order`` issue, not a
-    move: a pillar page's file name carries its number."""
+    move: a pillar page's file name carries its number. ``levels`` and ``orders`` are the card levels and the pillars'
+    reading orders `sb guide` wrote (:func:`_pillar_groups`)."""
     from . import membership
     domain_set = set(moc_domains)
     all_members = [m for d in moc_domains for m in membership.members(snapshot, pointers, domain=d)]
@@ -566,7 +587,8 @@ def _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=None):
         topic_of = {c.id: c.fm.get("topic") for c in buckets.get(p.name, ())}
         ptr_ids = [r.get('into') for r in here_pointers.get(p.name, ())]
         groups = _pillar_groups(p, home, ptr_ids, order_rank, topic_of, moc_title, issues,
-                                cards=member_cards_by_id, fixes=order_fixes, levels=levels)
+                                cards=member_cards_by_id, fixes=order_fixes, levels=levels,
+                                order=(orders or {}).get(p.name))
         folded = folds(groups)
         parts, cut_sections = _parts_by_section(groups, SAFETY_ITEMS)
         if len(parts) > 1:
@@ -738,7 +760,7 @@ def _guide_view(snapshot, moc_title, moc_domains, pointers):
     from . import guide
     doc = ((getattr(snapshot, "guides", None) or {}).get("maps") or {}).get(moc_title) or {}
     if not doc:
-        return {"pillars": {}, "levels": {}, "org": None, "org_stale": False}
+        return {"pillars": {}, "orders": {}, "levels": {}, "org": None, "org_stale": False}
     shape = _shape(snapshot, moc_title, moc_domains, pointers)
     return guide.map_view(doc, shape, snapshot.cards, guide._language(snapshot))
 
@@ -953,7 +975,8 @@ def _process_moc(snapshot, moc_title, moc_domains, domain_to_moc, issues, graph=
     from . import membership
     domain_set = set(moc_domains)
     gview = _guide_view(snapshot, moc_title, moc_domains, pointers)
-    plan = _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=gview["levels"])
+    plan = _plan_moc(snapshot, moc_title, moc_domains, pointers, issues, levels=gview["levels"],
+                     orders=gview["orders"])
     cards, tax, root_rel = plan["cards"], plan["tax"], plan["root_rel"]
     graph = graph or PillarGraph(snapshot, pointers=pointers)
     lang = labels.language()
