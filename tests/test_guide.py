@@ -830,7 +830,9 @@ def test_a_summary_written_without_a_reading_order_is_written_again(vault):
     shape = next(s for s in guide.shapes(snapshot) if s['map'] == COMP)
     algo = next(p for p in shape['pillars'] if p['name'] == '算法')
     doc = _order_doc(snapshot, shape, '算法', algo['members'])
-    for order, current in ((None, False), (algo['members'][1:], False), (algo['members'], True)):
+    twice = list(algo['members']) + algo['members'][:1]
+    for order, current in ((None, False), (algo['members'][1:], False), (twice, False), (algo['members'], True),
+                           (list(algo['members']) + ['kc_gone_since'], True)):
         entry = dict(doc['pillars']['算法'])
         if order is None:
             entry.pop('order')

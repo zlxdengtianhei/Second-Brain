@@ -49,12 +49,13 @@ space), and the table of contents links to it by those same words.
 Inside a section, inside a topic of a four-level pillar, and among the cards in no section (all the cards of a
 three-level pillar with no sections), the cards are in learning order (`secondbrain.ordering`). Where `sb guide` wrote
 the pillar's reading order with its summary, the cards follow it, so the summary's "first … then … finally …" and the
-list under it say the same thing; only a card it lists before one it depends on, is an example or a step of, tests
-or is derived from is moved after that card, and the move is listed in `section_order_fixes`. Part and whole
+list under it say the same thing; only a card it lists before one it depends on or follows, specializes, is an
+example or a step of, tests or is derived from is moved after that card, and the move is listed in
+`section_order_fixes`. Part and whole
 (`part_of`, `has_part`) are left to the reading order: a whole is sometimes the overview read first and sometimes the
 comparison of its parts read last (of 13 such pairs on a real map, readers judging blind put 7 whole-first). Until a
-pillar has a reading order, a card comes after the cards it depends on, is a part of, is an example or a step of,
-tests or is derived from; where no relation decides, the card's level (`sb guide`; a card with none counts as 3)
+pillar has a reading order, a card comes after the cards it depends on or follows, specializes, is a part of, is an
+example or a step of, tests or is derived from; where no relation decides, the card's level (`sb guide`; a card with none counts as 3)
 comes first, then the card more cards of the same run build on, then the order the map had. Where relations make a cycle, it is broken inside the cycle, at a cycle no
 other card left leads into, so a card outside it still comes after what it builds on; the page reports a
 `page_order_cycle` (without a section for the cards in no section) naming the cards placed first, unless those
@@ -203,7 +204,8 @@ written from, so only texts that no longer match are written again:
 - **per pillar, with the summary**: its reading order (`order`), every card once, first to read first. The page lists
   each section's cards, and the cards in no section, in it (relations of `ordering.AFTER_READING_ORDER` still win:
   every order relation but part and whole). A summary
-  written without one, or whose order misses a card the pillar has now, is out of date (`sb guide --scan`: reason
+  written without one, or whose order lists a card twice or misses a card the pillar has now, is out of date
+  (`sb guide --scan`: reason
   `order`) and off the page until written again.
 - **per card**: its level, 1 (first steps) to 5 (advanced), asked of the cards under a heading; it orders the cards of
   a pillar whose summary has no reading order yet (until a card has one it counts as 3). The writer of a pillar's

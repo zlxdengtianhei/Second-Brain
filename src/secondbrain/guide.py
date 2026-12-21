@@ -218,10 +218,14 @@ def _scope_fits(entry: dict, language: str) -> bool:
 
 
 def order_covers(entry: dict, members) -> bool:
-    """True when a pillar entry's reading ``order`` (written with its summary) lists every one of ``members``: a
-    summary describes that order, so one without it, or missing a card the pillar has now, is written again."""
+    """True when a pillar entry's reading ``order`` (written with its summary) is a list of card ids, none twice, that
+    lists every one of ``members`` (cards gone from the pillar since may stay in it: the page skips them): a summary
+    describes that order, so one without it, with a card twice, or missing a card the pillar has now, is written
+    again. The same rule as the check of a writer's answer (:func:`_order_problems`), but for what is stored."""
     order = entry.get('order')
-    return isinstance(order, list) and set(members) <= {c for c in order if isinstance(c, str)}
+    if not isinstance(order, list) or not all(isinstance(c, str) for c in order) or len(set(order)) != len(order):
+        return False
+    return set(members) <= set(order)
 
 
 def _texts(entry: dict, language: str, members=()) -> dict:
