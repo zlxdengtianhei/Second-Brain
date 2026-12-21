@@ -5,7 +5,11 @@ A reader of a pillar page learns it top to bottom, so the page lists first what 
 relations are the prerequisite graph: a card that another card depends on, is a part of, is an example of, is a step
 of, tests or is derived from comes before it (:data:`BEFORE`). The graph is sparse, so where no relation decides, a
 card's level (1 = first steps, 5 = advanced; 3 when none is known) does, then how many cards of the same run build
-on it (more first), then the order the map already had.
+on it (more first), then the order the map already had. Where `sb guide` wrote a reading order for the pillar, the
+callers pass a card's place in it as its level and order by :data:`AFTER_READING_ORDER` only: part and whole
+(:data:`PART`) are left to that order, since a whole is sometimes the overview read first and sometimes the
+comparison of its parts read last (sb_split_forms 12-21: of 13 part-whole pairs judged blind, 7 agreed with
+whole-first).
 
 This module decides the order of what a page lists; :func:`secondbrain.moc.learning_order` and
 :func:`secondbrain.moc.prerequisite_cycles` stay what the review queue and ``sb status`` read (four prerequisite edges,
@@ -24,6 +28,10 @@ BEFORE = {
     'required_by': 'self', 'precedes': 'self', 'has_part': 'self', 'generalizes': 'self',
     'has_example': 'self', 'has_step': 'self', 'tested_by': 'self', 'derives': 'self',
 }
+#: Part and whole: in :data:`BEFORE` (the whole first) unless a reading order places them.
+PART = frozenset(('part_of', 'has_part'))
+#: The relations a reading order written by `sb guide` cannot override: :data:`BEFORE` without :data:`PART`.
+AFTER_READING_ORDER = {k: v for k, v in BEFORE.items() if k not in PART}
 #: The level of a card no level is known for (levels run from 1, first steps, to 5, advanced).
 DEFAULT_LEVEL = 3
 #: How many relations, all pointing one way between two sections (or two pillars), make their order a strong
@@ -36,14 +44,15 @@ def _relations(card):
     return [r for r in rels if isinstance(r, dict)] if isinstance(rels, list) else []
 
 
-def edges(card_ids, cards) -> dict:
-    """``{first: {later, ...}}`` among ``card_ids``: the relations of :data:`BEFORE` whose two cards are both in
-    ``card_ids`` (``cards`` maps id -> card; a missing card has no relations)."""
+def edges(card_ids, cards, kinds=None) -> dict:
+    """``{first: {later, ...}}`` among ``card_ids``: the relations of ``kinds`` (default :data:`BEFORE`) whose two
+    cards are both in ``card_ids`` (``cards`` maps id -> card; a missing card has no relations)."""
+    kinds = BEFORE if kinds is None else kinds
     wanted = set(card_ids)
     out: dict = {}
     for cid in wanted:
         for rel in _relations(cards.get(cid)):
-            side, tgt = BEFORE.get(rel.get('type')), rel.get('target')
+            side, tgt = kinds.get(rel.get('type')), rel.get('target')
             if side is None or not isinstance(tgt, str) or tgt not in wanted or tgt == cid:
                 continue
             first, later = (tgt, cid) if side == 'target' else (cid, tgt)
@@ -51,11 +60,12 @@ def edges(card_ids, cards) -> dict:
     return out
 
 
-def order_cards(card_ids, cards, levels=None, rank=None) -> tuple[list, list]:
+def order_cards(card_ids, cards, levels=None, rank=None, kinds=None) -> tuple[list, list]:
     """``card_ids`` in learning order, and the issues found: ``(ordered_ids, issues)``.
 
-    Kahn's topological sort over :func:`edges`; of the cards whose predecessors are all placed, the one with the
-    smallest key goes next: (level, minus the number of cards here that come after it, ``rank``, id). ``levels``
+    Kahn's topological sort over :func:`edges` (of ``kinds``, default :data:`BEFORE`); of the cards whose
+    predecessors are all placed, the one with the smallest key goes next: (level, minus the number of cards here
+    that come after it, ``rank``, id). ``levels``
     maps id -> 1..5 (missing: :data:`DEFAULT_LEVEL`); ``rank`` maps id -> the order the map had (missing: last).
     A cycle drops no card: when every card left waits for another, a cycle is broken where nothing outside it
     leads in (a strongly connected group of the cards left, :func:`strongly_connected`, with no edge into it from
@@ -66,7 +76,7 @@ def order_cards(card_ids, cards, levels=None, rank=None) -> tuple[list, list]:
     ids = list(dict.fromkeys(card_ids))
     levels = levels or {}
     rank = rank or {}
-    after = edges(ids, cards)
+    after = edges(ids, cards, kinds)
     indeg = Counter()
     for later in after.values():
         for cid in later:

@@ -3,12 +3,15 @@
 Four kinds of text, each kept with the fingerprint of what it was written from (its *basis*):
 
 - per pillar, what it leaves to its sibling pillars (``not``, and ``not_to``: the siblings it names) and a summary
-  of two or three sentences (``summary``); the pillar's ``why`` stays the "covers" text, written by `sb regroup` or
-  the owner;
-- per card, its level, 1 (first steps) to 5 (advanced), which orders the cards of a section (or of a four-level
-  pillar's topic) where no relation does (:func:`secondbrain.ordering.order_cards`); only the cards under such a
-  heading are asked a level (:func:`levelled`): the page orders the rest by their relations, then by a level still
-  current from when they stood under a heading (none: 3), then by how many cards there build on each;
+  of two or three sentences (``summary``) written together with the pillar's reading order (``order``: every card of
+  the pillar once, first to read first), so the "first … then … finally …" of the summary and the cards under it come
+  from one answer; the page lists each section's cards (and the cards in no section) in that order, moved only where
+  a relation of :data:`secondbrain.ordering.AFTER_READING_ORDER` says a card builds on one listed after it
+  (:func:`secondbrain.ordering.order_cards`; part and whole are the order's to place). A summary without an order, or with one that misses a card the pillar
+  has now, is written again (:func:`order_covers`). The pillar's ``why`` stays the "covers" text, written by
+  `sb regroup` or the owner;
+- per card under a heading (a section, or a four-level pillar's topic), its level, 1 (first steps) to 5 (advanced)
+  (:func:`levelled`): the order of a pillar whose summary has no reading order yet falls back on it;
 - per map, a short paragraph on how the map is organised (``org``);
 - per map, one line on HOME saying what the map covers and how it differs from the maps near it (``scope``).
 
@@ -78,6 +81,7 @@ SCHEMA = {
         'not': {'type': 'string'},
         'not_to': {'type': 'array', 'items': {'type': 'string'}},
         'summary': {'type': 'string'},
+        'order': {'type': 'array', 'items': {'type': 'string'}},
         'levels': {'type': 'array', 'items': {
             'type': 'object', 'required': ['id', 'level'], 'additionalProperties': False,
             'properties': {'id': {'type': 'string'}, 'level': {'type': 'integer'}}}},
@@ -213,33 +217,47 @@ def _scope_fits(entry: dict, language: str) -> bool:
     return lo <= len(entry['not'].strip()) <= hi and len(to) <= not_to_cap(split_siblings=split.get('siblings') or ())
 
 
-def _texts(entry: dict, language: str) -> dict:
+def order_covers(entry: dict, members) -> bool:
+    """True when a pillar entry's reading ``order`` (written with its summary) is a list of card ids, none twice, that
+    lists every one of ``members`` (cards gone from the pillar since may stay in it: the page skips them): a summary
+    describes that order, so one without it, with a card twice, or missing a card the pillar has now, is written
+    again. The same rule as the check of a writer's answer (:func:`_order_problems`), but for what is stored."""
+    order = entry.get('order')
+    if not isinstance(order, list) or not all(isinstance(c, str) for c in order) or len(set(order)) != len(order):
+        return False
+    return set(members) <= set(order)
+
+
+def _texts(entry: dict, language: str, members=()) -> dict:
     out = {}
     if isinstance(entry.get('not'), str) and entry['not'].strip() and _scope_fits(entry, language):
         out['scope'] = {'not': entry['not'], 'not_to': [n for n in entry.get('not_to') or [] if isinstance(n, str)]}
-    if isinstance(entry.get('summary'), str) and entry['summary'].strip():
+    if isinstance(entry.get('summary'), str) and entry['summary'].strip() and order_covers(entry, members):
         out['summary'] = entry['summary']
     return out
 
 
 def map_view(doc: dict, shape: dict, cards: dict, language: str) -> dict:
-    """The current texts of one map: ``{pillars: {name: {not, not_to, summary}}, levels: {card id: n}, org,
-    org_stale}``. Out-of-date, unwritten and unresolved items are left out; ``org_stale`` is True when an ``org`` was
-    written but no longer matches the map. Pure."""
+    """The current texts of one map: ``{pillars: {name: {not, not_to, summary}}, orders: {name: [card id, ...]},
+    levels: {card id: n}, org, org_stale}``. ``orders`` is each pillar's reading order, written with its summary
+    (its current members only). Out-of-date, unwritten and unresolved items are left out; ``org_stale`` is True when
+    an ``org`` was written but no longer matches the map. Pure."""
     doc = doc if isinstance(doc, dict) else {}
-    pillars, levels = {}, {}
+    pillars, levels, orders = {}, {}, {}
     names = {p['name'] for p in shape['pillars']}
     entries = doc.get('pillars') or {}
     for p in shape['pillars']:
         entry = entries.get(p['name'])
         loose, full, members = pillar_basis(shape, p)
         if _pillar_current(entry, loose, full, members):
-            texts, shown = _texts(entry, language), {}
+            texts, shown = _texts(entry, language, members), {}
             if 'scope' in texts:
                 shown['not'] = texts['scope']['not']
                 shown['not_to'] = [n for n in texts['scope']['not_to'] if n in names and n != p['name']]
             if 'summary' in texts:
                 shown['summary'] = texts['summary']
+                keep_ids = set(members)
+                orders[p['name']] = list(dict.fromkeys(c for c in entry['order'] if c in keep_ids))
             if shown:
                 pillars[p['name']] = shown
     stored = doc.get('levels') or {}
@@ -256,7 +274,7 @@ def map_view(doc: dict, shape: dict, cards: dict, language: str) -> dict:
             org = row['text']
         else:
             org_stale = True
-    return {'pillars': pillars, 'levels': levels, 'org': org, 'org_stale': org_stale}
+    return {'pillars': pillars, 'orders': orders, 'levels': levels, 'org': org, 'org_stale': org_stale}
 
 
 def home_view(doc: dict, shapes_: list[dict]) -> dict:
@@ -296,7 +314,8 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
     then each map's paragraph, then HOME (``maps`` limits it to those maps). ``reasons`` per item: ``missing`` (never
     written), ``basis`` (written from what has changed since), ``limits`` (a scope written to wider limits than
     :data:`LIMITS` and :data:`NOT_TO_MAX`), ``one_way`` (a split sibling names this pillar and this
-    pillar does not name it back). Items recorded as ``unresolved`` for the current basis are listed in ``unresolved``
+    pillar does not name it back), ``order`` (a summary written without a reading order, or before a card the pillar
+    has now was there: :func:`order_covers`). Items recorded as ``unresolved`` for the current basis are listed in ``unresolved``
     and not written again unless ``force``. Pure."""
     language = _language(snapshot)
     all_shapes = shapes(snapshot, pointers)
@@ -314,7 +333,7 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
             loose, full, members = pillar_basis(shape, p)
             entry = (doc.get('pillars') or {}).get(p['name'])
             fresh = _pillar_current(entry, loose, full, members)
-            texts = _texts(entry, language) if fresh else {}
+            texts = _texts(entry, language, members) if fresh else {}
             write, reasons = [], {}
             for item in ('scope', 'summary'):
                 key = f'pillar:{p["name"]}:{item}'
@@ -330,6 +349,7 @@ def scan(snapshot, pointers=None, *, maps=None, force: bool = False) -> list[dic
                     write.append(item)
                     reasons[item] = ('missing' if not entry else
                                      'limits' if fresh and item == 'scope' and str(entry.get('not') or '').strip()
+                                     else 'order' if fresh and item == 'summary' and str(entry.get('summary') or '').strip()
                                      else 'basis')
             if 'scope' not in write and 'scope' in texts and _one_way(doc, shape, p['name'], current):
                 write.append('scope')
@@ -512,7 +532,8 @@ def packet_of(root: Path, snapshot, row: dict, pointers=None) -> tuple[dict, dic
                                      key=lambda r: -r['links']),
                   **({'split': {k: split[k] for k in ('together', 'apart', 'siblings')}} if split else {}),
                   'must_name': must, 'not_to_max': not_to_cap(must),
-                  'level_ids': list(row.get('level_ids') or [])}
+                  'level_ids': list(row.get('level_ids') or []),
+                  **({'order_ids': [c['id'] for c in cards]} if 'summary' in row['write'] else {})}
         keep = {'basis': full, 'basis_loose': loose, 'members': members,
                 'levels': {cid: level_basis(snapshot.cards[cid], language)
                            for cid in packet['level_ids'] if cid in snapshot.cards},
@@ -581,6 +602,23 @@ def _text_problems(packet: dict, where: str, text, key: str, problems: list) -> 
         problems.append(f'{where}: names card ids {named[:3]}; write what the cards say, not their ids')
 
 
+def _order_problems(packet: dict, order, problems: list) -> None:
+    """A pillar's reading ``order``: every card of ``order_ids`` exactly once."""
+    want = list(packet.get('order_ids') or [])
+    if not isinstance(order, list) or not all(isinstance(c, str) for c in order):
+        problems.append('order: a list of the card ids of order_ids, in reading order')
+        return
+    wrong = [c for c in order if c not in want]
+    if wrong:
+        problems.append(f'order: {wrong[:5]} are not cards of this pillar (order_ids)')
+    twice = sorted({c for c in order if order.count(c) > 1})
+    if twice:
+        problems.append(f'order: {twice[:5]} listed twice')
+    left = [c for c in want if c not in order]
+    if left:
+        problems.append(f'order: not placed {left[:5]}{" …" if len(left) > 5 else ""} ({len(left)} cards)')
+
+
 def validate(packet: dict, candidate: dict) -> dict:
     """The program's check of a writer's answer (see the module text); raises :class:`AnswerError` with every
     problem found."""
@@ -589,7 +627,7 @@ def validate(packet: dict, candidate: dict) -> dict:
     write = set(packet['write'])
     problems = []
     target = packet['target']
-    allowed = {'pillar': {'scope': ('not', 'not_to'), 'summary': ('summary',), 'levels': ('levels',)},
+    allowed = {'pillar': {'scope': ('not', 'not_to'), 'summary': ('summary', 'order'), 'levels': ('levels',)},
                'map': {'org': ('org',)}, 'home': {}}[target]
     fields = {f for item in write for f in allowed.get(item, ())} if target != 'home' else {'scopes'}
     extra = sorted(set(candidate) - fields)
@@ -625,6 +663,8 @@ def validate(packet: dict, candidate: dict) -> dict:
                                     'not_to; name them back')
         if 'summary' in write and 'summary' in candidate:
             _text_problems(packet, 'summary', candidate.get('summary'), 'summary', problems)
+        if 'summary' in write and 'order' in candidate:
+            _order_problems(packet, candidate.get('order'), problems)
         if 'levels' in write and 'levels' in candidate:
             rows = candidate.get('levels')
             want = list(packet.get('level_ids') or [])
@@ -715,7 +755,7 @@ def updated_doc(doc: dict, packet: dict, candidate: dict, revised: dict, keep: d
             # and the texts of the pillar this job did not rewrite when they still match (few cards changed)
             if not (entry.get('basis_loose') == keep['basis_loose']
                     and jaccard(entry.get('members') or [], keep['members']) >= JACCARD):
-                for k in ('not', 'not_to', 'summary'):
+                for k in ('not', 'not_to', 'summary', 'order'):
                     entry.pop(k, None)
         entry.update(basis=keep['basis'], basis_loose=keep['basis_loose'], members=keep['members'], job=job_id)
         if keep.get('split'):
@@ -724,7 +764,7 @@ def updated_doc(doc: dict, packet: dict, candidate: dict, revised: dict, keep: d
             if item not in packet['write']:
                 continue
             key = f'pillar:{name}:{item}'
-            fields = ('not', 'not_to') if item == 'scope' else ('summary',)
+            fields = ('not', 'not_to') if item == 'scope' else ('summary', 'order')
             if item in revised:
                 for f in fields:
                     entry.pop(f, None)

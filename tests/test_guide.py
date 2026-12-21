@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -49,6 +50,7 @@ def writer(calls=None, *, name_none=False, card_id_in_summary=False):
                                   'The pillar starts from the basic ideas, then how they combine, then uses and limits.')
                 if card_id_in_summary and p['cards']:
                     out['summary'] += p['cards'][0]['id']
+                out['order'] = list(p['order_ids'])
             if 'levels' in p['write']:
                 out['levels'] = [{'id': c, 'level': 1 + i % 5} for i, c in enumerate(p['level_ids'])]
         elif p['target'] == 'map':
@@ -106,8 +108,8 @@ def _shape(members, sections=None, siblings=(('乙', '讲乙。'),)):
 
 def _entry(shape):
     loose, full, members = guide.pillar_basis(shape, shape['pillars'][0])
-    return {'not': '乙的内容', 'not_to': ['乙'], 'summary': '总述。' * 8, 'basis': full, 'basis_loose': loose,
-            'members': members}
+    return {'not': '乙的内容', 'not_to': ['乙'], 'summary': '总述。' * 8, 'order': list(members), 'basis': full,
+            'basis_loose': loose, 'members': members}
 
 
 def test_basis_changes_when_a_sibling_is_renamed():
@@ -245,6 +247,11 @@ def test_the_check_refuses_lengths_names_levels_ids_and_links(vault):
         ({**good, 'not': '见 [[别处]] 的内容'}, 'no [[links]]'),
         ({**good, 'org': '多写的一段'}, 'write only'),
         ({k: v for k, v in good.items() if k != 'summary'}, "missing ['summary']"),
+        ({k: v for k, v in good.items() if k != 'order'}, "missing ['order']"),
+        ({**good, 'order': good['order'][1:]}, 'order: not placed'),
+        ({**good, 'order': good['order'] + good['order'][:1]}, 'listed twice'),
+        ({**good, 'order': ['kc_nowhere'] + good['order'][1:]}, 'are not cards of this pillar'),
+        ({**good, 'order': 'c1, c2'}, 'order: a list of the card ids'),
     ]
     for answer, words in bad:
         with pytest.raises(AnswerError, match=__import__('re').escape(words)):
@@ -367,8 +374,8 @@ def _with_guides(snapshot):
         for p in shape['pillars']:
             loose, full, members = guide.pillar_basis(shape, p)
             doc['pillars'][p['name']] = {'not': 'NOT ' + p['name'], 'not_to': [n for n in names if n != p['name']][:1],
-                                         'summary': 'SUMMARY of ' + p['name'], 'basis': full, 'basis_loose': loose,
-                                         'members': members}
+                                         'summary': 'SUMMARY of ' + p['name'], 'order': list(members),
+                                         'basis': full, 'basis_loose': loose, 'members': members}
             for cid in p['members']:
                 if cid in snapshot.cards:
                     doc['levels'][cid] = {'level': 2, 'basis': guide.level_basis(snapshot.cards[cid], lang)}
@@ -764,9 +771,93 @@ def test_levels_order_the_cards_of_a_topic_on_the_example_vault(vault):
         return moc.build_mocs(replace(snapshot, guides={'maps': {COMP: doc}})).files
     rising, falling = pages(lambda i: 1 + i % 5), pages(lambda i: 5 - i % 5)
     assert [k for k in rising if rising[k] != falling[k]] == [f'20_MOCs/{COMP}/01算法--01.md']
-    text = falling[f'20_MOCs/{COMP}/01算法--01.md'].decode('utf-8')
-    search = text.split('## 查找', 1)[1]  # a part_of relation still decides over a level
-    assert search.index('/二分查找.md|') < search.index('/二分查找中点计算的溢出.md|')
+
+
+def _order_doc(snapshot, shape, pillar, order):
+    """A current guide doc for one map whose pillar ``pillar`` has the reading ``order`` (written with its summary)."""
+    p = next(q for q in shape['pillars'] if q['name'] == pillar)
+    loose, full, members = guide.pillar_basis(shape, p)
+    return {'schema': 'sb.guide/1', 'map': shape['map'], 'pillars': {pillar: {
+        'summary': '先讲最后一张，再讲其余几张，最后讲第一张。', 'order': list(order),
+        'basis': full, 'basis_loose': loose, 'members': members}}}
+
+
+def _line_of(text, title):
+    """Where the page lists the card titled ``title`` (its own line, not a link to it on another card's line)."""
+    return re.search(r'^(?:> )?- \[\[[^|\]]*/' + re.escape(title) + r'\.md\|', text, re.M).start()
+
+
+def test_the_reading_order_written_with_the_summary_orders_the_page_and_relations_still_win(vault):
+    # 算法 files its cards by topic (two headings); the reading order `sb guide` wrote with the summary puts each
+    # topic's cards in its order, whatever the levels say; a card listed before one it depends on is moved after it
+    # and the move is a fix the refresh shows; a part_of relation decides nothing
+    config.activate(replace(config.Settings(), card_language='zh'))
+    snapshot = read_snapshot(vault)
+    shape = next(s for s in guide.shapes(snapshot) if s['map'] == COMP)
+    algo = next(p for p in shape['pillars'] if p['name'] == '算法')
+    search = next(s for s in algo['sections'] if s['name'] == '查找')['cards']
+    whole = next(c for c in search if snapshot.cards[c].title == '二分查找')
+    part = next(c for c in search if snapshot.cards[c].title == '二分查找中点计算的溢出')
+    assert any(r.get('type') == 'part_of' and r.get('target') == whole for r in snapshot.cards[part].fm['relations'])
+
+    def page(order):
+        doc = _order_doc(snapshot, shape, '算法', order)
+        proj = moc.build_mocs(replace(snapshot, guides={'maps': {COMP: doc}}))
+        return proj.files[f'20_MOCs/{COMP}/01算法--01.md'].decode('utf-8').split('## 查找', 1)[1], proj
+    for order in (list(algo['members']), list(reversed(algo['members']))):
+        text, _ = page(order)
+        first, second = sorted((whole, part), key=order.index)
+        assert _line_of(text, snapshot.cards[first].title) < _line_of(text, snapshot.cards[second].title)
+    # a relation of BEFORE still wins: make the whole depend on its part and list the whole first
+    cards = dict(snapshot.cards)
+    rels = list(cards[whole].fm.get('relations') or []) + [{'type': 'depends_on', 'target': part}]
+    cards[whole] = replace(cards[whole], fm={**cards[whole].fm, 'relations': rels})
+    snap2 = replace(snapshot, cards=cards)
+    order = [whole, part] + [c for c in algo['members'] if c not in (whole, part)]
+    proj = moc.build_mocs(replace(snap2, guides={'maps': {COMP: _order_doc(snap2, shape, '算法', order)}}))
+    text = proj.files[f'20_MOCs/{COMP}/01算法--01.md'].decode('utf-8').split('## 查找', 1)[1]
+    assert _line_of(text, cards[part].title) < _line_of(text, cards[whole].title)
+    fixes = proj.metrics['mocs'][COMP]['section_order_fixes']
+    assert any(f['pillar'] == '算法' and f.get('section') == '查找' and f'{whole} listed after {part}' in f['fix']
+               for f in fixes)
+
+
+def test_a_summary_written_without_a_reading_order_is_written_again(vault):
+    # a summary kept from before the reading order, or one whose order misses a card the pillar has now, is out of
+    # date (reason `order`) and off the page; with the order covering every card it is current
+    config.activate(replace(config.Settings(), card_language='zh'))
+    snapshot = read_snapshot(vault)
+    shape = next(s for s in guide.shapes(snapshot) if s['map'] == COMP)
+    algo = next(p for p in shape['pillars'] if p['name'] == '算法')
+    doc = _order_doc(snapshot, shape, '算法', algo['members'])
+    twice = list(algo['members']) + algo['members'][:1]
+    for order, current in ((None, False), (algo['members'][1:], False), (twice, False), (algo['members'], True),
+                           (list(algo['members']) + ['kc_gone_since'], True)):
+        entry = dict(doc['pillars']['算法'])
+        if order is None:
+            entry.pop('order')
+        else:
+            entry['order'] = list(order)
+        snap = replace(snapshot, guides={'maps': {COMP: {**doc, 'pillars': {'算法': entry}}}})
+        view = guide.view(snap)['maps'][COMP]
+        assert ('summary' in view['pillars'].get('算法', {})) is current
+        assert ('算法' in view['orders']) is current
+        [row] = [r for r in guide.scan(snap, maps={COMP}) if r['target'] == 'pillar' and r['pillar'] == '算法']
+        assert ('summary' in row['write']) is not current
+        if not current:
+            assert row['reasons']['summary'] == 'order'
+
+
+def test_the_writer_is_asked_the_order_with_the_summary_and_sees_part_whole_relations(vault):
+    config.activate(replace(config.Settings(), card_language='zh'))
+    snapshot = read_snapshot(vault)
+    row = next(r for r in guide.scan(snapshot) if r['target'] == 'pillar' and r['map'] == COMP and r['pillar'] == '算法')
+    assert 'summary' in row['write']
+    packet, _ = guide.packet_of(vault, snapshot, row)
+    assert packet['order_ids'] == [c['id'] for c in packet['cards']]
+    assert any(t == 'part_of' for _, t, _ in packet['relations'])
+    scope_only = {**row, 'write': ['scope']}
+    assert 'order_ids' not in guide.packet_of(vault, snapshot, scope_only)[0]
 
 
 def test_levels_are_asked_only_for_the_cards_a_page_orders_by_them(tmp_path):
@@ -792,7 +883,8 @@ def test_a_topic_pillar_is_written_from_its_topics_and_a_new_topic_order_makes_i
     assert sorted(topic_of) == sorted(c['id'] for c in packet['cards'])
     doc = {'schema': 'sb.guide/1', 'map': COMP, 'pillars': {'算法': {
         'not': '数据结构里的内容', 'not_to': ['数据结构'], 'summary': '先讲代价怎样随输入增长，再讲几种查找方法各自的代价。',
-        'basis': keep['basis'], 'basis_loose': keep['basis_loose'], 'members': keep['members']}}}
+        'order': list(keep['members']), 'basis': keep['basis'], 'basis_loose': keep['basis_loose'],
+        'members': keep['members']}}}
     assert '算法' in guide.view(replace(snapshot, guides={'maps': {COMP: doc}}))['maps'][COMP]['pillars']
     path = vault / f'20_MOCs/_pillars/{COMP}.yaml'
     tax = yaml.safe_load(path.read_text(encoding='utf-8'))

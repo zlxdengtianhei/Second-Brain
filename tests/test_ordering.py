@@ -29,6 +29,20 @@ def test_part_of_puts_the_whole_first():
     assert issues == []
 
 
+def test_a_reading_order_passed_as_levels_places_part_and_whole_and_prerequisites_still_win():
+    # `sb guide`'s reading order reaches the page as levels (a card's place) with the relations a reading order cannot
+    # override: part and whole follow the order (c3, the whole, read after its part c1), c2 depends on c4 and moves
+    # after it
+    cs = cards(card(1, [("part_of", 3)]), card(2, [("depends_on", 4)]), card(3), card(4))
+    place = {"c1": 0, "c3": 1, "c2": 2, "c4": 3}
+    order, issues = ordering.order_cards(["c3", "c2", "c1", "c4"], cs, levels=place,
+                                         kinds=ordering.AFTER_READING_ORDER)
+    assert order == ["c1", "c3", "c4", "c2"] and issues == []
+    assert ordering.edges(["c1", "c3"], cs, ordering.AFTER_READING_ORDER) == {}
+    assert ordering.edges(["c1", "c3"], cs) == {"c3": {"c1"}}  # without an order the whole still comes first
+    assert set(ordering.AFTER_READING_ORDER) == set(ordering.BEFORE) - ordering.PART
+
+
 def test_tests_come_after_the_card_they_test():
     cs = cards(card(1, [("tests", 2)]), card(2), card(3, [("tested_by", 4)]), card(4), card(5, [("example_of", 2)]))
     order, _ = ordering.order_cards(["c1", "c2", "c3", "c4", "c5"], cs)
